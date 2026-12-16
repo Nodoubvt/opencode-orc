@@ -73,6 +73,16 @@ function checkShape(raw: string): boolean {
   return /^[a-z0-9]+-[a-z0-9]+-[a-z0-9]+$/i.test(raw.trim())
 }
 
+// Visible Notice rows render synthetic `description` as plain text (no color or
+// attribute hooks), so ORC's display line gets an orange marker and an underlined
+// ORC tag via Unicode combining low lines. The model still reads the clean payload.
+function underlineText(value: string): string {
+  return [...value]
+    .map((ch) => `${ch}\u0332`)
+    .join("")
+}
+const ORC_NOTICE_TAG = `🟠 [${underlineText("ORC")}]:`
+
 function redact(text: string): string {
   return text
     .replace(/\b(sk|pk|api|key|tok)[-_][A-Za-z0-9_-]{12,}/gi, "[redacted-key]")
@@ -517,7 +527,7 @@ export default function setup(ctx: any) {
         // The TUI renders ONLY a synthetic message's `description` (a one-line notice)
         // and drops synthetic messages that have none — so the visible line must ride
         // on `description` while `text` stays the payload the model reads.
-        const description = clip(payload, 220)
+        const description = clip(`${ORC_NOTICE_TAG}  ${text}`, 220)
         await ctx.client.session.synthetic(
           delivery ? { sessionID, text: payload, description, delivery } : { sessionID, text: payload, description },
         )
