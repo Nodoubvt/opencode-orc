@@ -44,7 +44,7 @@ const DIM_RGBA = RGBA.fromHex("#71717a")
 const INK_RGBA = RGBA.fromHex("#1c1917")
 const HILITE_RGBA = RGBA.fromHex("#fbbf24")
 const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/611068"
-const CADENCE_MS = 3 * 60 * 1000
+const CADENCE_MS = 90 * 1000
 const FLASH_MS = 20 * 1000
 
 const emptyEntry = (): LiveEntry => ({
