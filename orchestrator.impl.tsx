@@ -307,8 +307,11 @@ export default function setup(ctx: any) {
     })
     const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
     let hideTimer: ReturnType<typeof setTimeout> | undefined
+    // Timestamp of the next nag pulse, used by the live countdown ticker in the badge.
+    let nextPulseAt = 0
     const pulse = () => {
       if (checkShape(vault.key ?? "")) return
+      nextPulseAt = Date.now() + CADENCE_MS
       setFlash((draft: any) => {
         draft.show = true
       })
@@ -1066,6 +1069,14 @@ export default function setup(ctx: any) {
         if (verdict === "stop") return STOP_RGBA
         return DIM_RGBA
       }
+      const nagCountdown = () => {
+        void now()
+        if (!nextPulseAt) return ""
+        const total = Math.max(0, Math.ceil((nextPulseAt - Date.now()) / 1000))
+        const minutes = Math.floor(total / 60)
+        const seconds = total % 60
+        return `${minutes}:${String(seconds).padStart(2, "0")}`
+      }
 
       return (
         <box flexDirection="column">
@@ -1086,6 +1097,9 @@ export default function setup(ctx: any) {
                   <span onMouseDown={() => ctx.keymap.dispatch("orchestrator.off")}>/orcoff</span>
                   <span onMouseDown={() => void pickModel()}> · /orcmodel</span>
                   <span onMouseDown={() => void showHelp()}> · /orchelp</span>
+                  {!checkShape(vault.key ?? "") ? (
+                    <span style={{ bg: bannerColor(), fg: INK_RGBA, bold: true }}>{` · [ nag ${nagCountdown()} ]`}</span>
+                  ) : null}
                 </span>
               </text>
             </box>

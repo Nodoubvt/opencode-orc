@@ -38,7 +38,7 @@ Every message ORC writes into the chat starts with `[ORC]:  `. In the TUI these 
 
 ## Support
 
-ORC shows a small support bar for 20 seconds on load and then every 90 seconds until a valid access token is registered. If ORC is useful to you, buy the author a coffee at <https://buymeacoffee.com/ronilividt/e/611068>. After purchase, run `/regorc` and paste the token you received.
+ORC shows a small support bar for 20 seconds on load and then every 90 seconds until a valid access token is registered. The ORC ON bar ends with a live `[ nag m:ss ]` ticker counting down to the next nag badge (hidden once registered). If ORC is useful to you, buy the author a coffee at <https://buymeacoffee.com/ronilividt/e/611068>. After purchase, run `/regorc` and paste the token you received.
 
 ## Find this plugin
 
