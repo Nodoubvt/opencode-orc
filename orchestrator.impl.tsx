@@ -307,7 +307,7 @@ export default function setup(ctx: any) {
     })
     const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
     let hideTimer: ReturnType<typeof setTimeout> | undefined
-    const pulseTimer = setInterval(() => {
+    const pulse = () => {
       if (checkShape(vault.key ?? "")) return
       setFlash((draft: any) => {
         draft.show = true
@@ -318,7 +318,10 @@ export default function setup(ctx: any) {
           draft.show = false
         })
       }, FLASH_MS)
-    }, CADENCE_MS)
+    }
+    const pulseTimer = setInterval(pulse, CADENCE_MS)
+    // First pulse immediately on load so the nag is visible without waiting 3 minutes.
+    pulse()
 
     // Per-generation guards: the reviewed message id dedupes turns, busy prevents overlapping
     // reviews, steerTimes enforces the intervention cap so a supervisor note cannot loop.
