@@ -307,11 +307,11 @@ export default function setup(ctx: any) {
     })
     const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
     let hideTimer: ReturnType<typeof setTimeout> | undefined
-    // Timestamp of the next nag pulse, used by the live countdown ticker in the badge.
-    let nextPulseAt = 0
+    // Reactive timestamp of the next nag pulse, read by the live countdown ticker.
+    const [nextPulseAt, setNextPulseAt] = createSignal(0)
     const pulse = () => {
       if (checkShape(vault.key ?? "")) return
-      nextPulseAt = Date.now() + CADENCE_MS
+      setNextPulseAt(Date.now() + CADENCE_MS)
       setFlash((draft: any) => {
         draft.show = true
       })
@@ -1070,9 +1070,12 @@ export default function setup(ctx: any) {
         return DIM_RGBA
       }
       const nagCountdown = () => {
+        // Subscribe to both signals: `now` re-runs this every second, and
+        // `nextPulseAt` re-runs it immediately when a pulse reschedules the nag.
         void now()
-        if (!nextPulseAt) return ""
-        const total = Math.max(0, Math.ceil((nextPulseAt - Date.now()) / 1000))
+        const target = nextPulseAt()
+        if (!target) return ""
+        const total = Math.max(0, Math.ceil((target - Date.now()) / 1000))
         const minutes = Math.floor(total / 60)
         const seconds = total % 60
         return `${minutes}:${String(seconds).padStart(2, "0")}`
