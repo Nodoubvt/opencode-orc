@@ -956,8 +956,28 @@ export default function setup(ctx: any) {
           title: "Orchestrator: register access token",
           group: "Orchestrator",
           palette: true,
-          slash: { name: "regorc" },
-          run: () => {
+          slash: { name: "regorc", arguments: true },
+          run: (input?: string) => {
+            const inline = (input ?? "").replace(/^\/?regorc\s*/i, "").trim()
+            if (inline) {
+              if (!checkShape(inline)) {
+                toast("Access token: bad format — expected three dash-separated alphanumeric segments", "warning")
+                return
+              }
+              void (async () => {
+                try {
+                  await updateVault((draft: any) => {
+                    draft.key = inline
+                  })
+                  if (!alive) return
+                  toast("ORC registered — thanks for supporting the author!", "success")
+                } catch (error) {
+                  if (!alive) return
+                  toast(`Token entry failed: ${String(error)} — retry /regorc`, "error")
+                }
+              })()
+              return
+            }
             void (async () => {
               try {
                 const raw = await ctx.ui.dialog.prompt({

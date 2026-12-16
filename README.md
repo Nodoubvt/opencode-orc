@@ -25,7 +25,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
 - `/orcmsg <msg>` — send a message directly to the supervisor; its reply opens in a dialog and is never injected into the Worker's transcript
 - `/orcstatus` — quick summary of the current state
-- `/regorc` — enter your access token (removes the support nag)
+- `/regorc [token]` — enter your access token (removes the support nag); with no token it opens a prompt
 - `/orchelp` — command list inside OpenCode
 
 The supervisor model persists across reloads. Supervision is ON by default for every top-level session (including new ones); a session is skipped only if its key in the stored `enabled` map is explicitly `false`. While ORC is unloaded the badge disappears.
