@@ -1,0 +1,76 @@
+# Orchestrator for OpenCode
+
+A supervisor model watches your session and steps in when the main model starts going wrong: looping on a failed approach, ignoring errors, claiming success without evidence, drifting from what you asked, or heading toward something destructive. It runs in the background on its own model pick (ideally a different provider login), and everything it is doing is visible on a live badge bar above the composer.
+
+## Install in 30 seconds
+
+Tell your AI:
+
+> "Install the ORC plugin from https://github.com/Nodoubvt/opencode-orc"
+
+That's it. It clones the plugin into your OpenCode plugins folder. Then:
+
+1. Restart OpenCode.
+2. Run `/orcmodel` to pick your supervisor model (keep it cheap and fast, ideally on its own login).
+3. ORC is on by default. `/orcoff` unloads it, `/orcon` reloads it from source.
+
+Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` into your OpenCode `plugins` folder (`~/.config/opencode/plugins/orchestrator` — on Windows `C:\Users\<you>\.config\opencode\plugins\orchestrator`). Needs OpenCode V2.
+
+## Commands
+
+- `/orcon` — unload and reload the plugin from current source (code changes take effect immediately)
+- `/orcoff` — completely unload the plugin (listeners, badge, commands, state)
+- `/orcmodel [provider/model]` — pick the supervisor model; no argument opens the model picker
+- `/orccheck` — review this session right now
+- `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
+- `/orcmsg <msg>` — send a message directly to the supervisor; its reply opens in a dialog and is never injected into the Worker's transcript
+- `/orcstatus` — quick summary of the current state
+- `/regorc` — enter your access token (removes the support nag)
+- `/orchelp` — command list inside OpenCode
+
+The supervisor model persists across reloads. Supervision is ON by default for every top-level session (including new ones); a session is skipped only if its key in the stored `enabled` map is explicitly `false`. While ORC is unloaded the badge disappears.
+
+## Project memory
+
+On load (startup and every `/orcon`) ORC reads `.orcAgents.md` and `.orchistory` from the project root; if either file is missing it is created from the bundled templates (`orcAgents.template.md`, `orchistory.template.md`). The `/orcon` toast reports whether each file was read or created. Their contents are added to the supervisor, report, and direct-message prompts — `IMPORTANT:` entries in `.orchistory` and rules in `.orcAgents.md` are treated as must-follow/must-watch. The files are re-read on each call, so notes added mid-session apply without a reload.
+
+Every message ORC writes into the chat starts with `[ORC]:  `. In the TUI these arrive as `◈ Notice` rows (that is how OpenCode renders synthetic messages — without a description line they are filtered out of the transcript entirely, which is why early builds posted to nothing).
+
+## Support
+
+ORC shows a small support bar for 20 seconds every 3 minutes until a valid access token is registered. If ORC is useful to you, buy the author a coffee at <https://buymeacoffee.com/ronilividt/e/611068>. After purchase, run `/regorc` and paste the token you received.
+
+## Find this plugin
+
+Search keywords: opencode plugin, opencode tui plugin, orchestrator, supervisor, agent watchdog, AI agent monitor, live badge, progress check-ins, project memory, .orcAgents.md, .orchistory, support nag.
+
+## Badge bar
+
+Above the prompt you get one compact block, live every second. **While ORC is unloaded the badge does not render at all** — run `/orcon` to load it again.
+
+- **Line 1** — `ORC ON · supervisor model · watching / reviewing… / steering / stopping`. Click `/orcoff` to unload, `/orcmodel` to pick, `/orchelp` for help.
+- **Line 2** — reviews and when the last one ran, interventions, the last verdict with its age, remaining intervention budget, session cost and tokens, and whether the main session is running.
+- **Line 3** — the last correction, if there was one. Regular `ok` verdicts stay off the badge and off the chat; use `/orccheck` or `/orcreport` to see what the supervisor thinks.
+
+## Separate login
+
+The supervisor is just another OpenCode model: it uses the provider's own OpenCode login/API key, never a key stored in this plugin. For a truly separate login (and separate quota), pick a model from a **different provider** than your main session model. If that provider is not authenticated yet, run `/connect` first.
+
+## How it works
+
+- After each completed, failed or interrupted turn, the supervisor model reads the last ~24 messages (truncated, with obvious keys/tokens redacted) and answers with a tiny JSON verdict **plus a one-line observation** of what is happening.
+- `ok` → completely silent in the chat. Nothing is interrupted, nothing is posted, and the Worker is not woken just to reply "Acknowledged". The observation is only shown when you run `/orccheck` or `/orcreport`.
+- `steer` → a visible `[ORC]:  CORRECTION — …` message is posted, telling the Worker what is wrong and what to do instead. `stop` (or severity 3) → the turn is interrupted first. The same correction is never posted twice within 10 minutes, and interventions are capped: at least 15s apart, at most 3 per 10 minutes, with reviews paused for 20s after a correction.
+- Interventions are capped: at least 15s apart, at most 3 per 10 minutes, and reviews pause for 20s after an intervention. A supervisor note can therefore never loop.
+- Fail-open by design: a supervisor error, timeout or bad JSON is logged and treated as `ok`. It can never block or wedge your session.
+- Periodic check-ins are built into the plugin (not dependent on `.orcAgents.md`): while a top-level session is running, a watchdog checks every 15s and, once 3 minutes have passed since the last check-in, asks the supervisor model for a 1–2 line progress update and posts it as `[ORC]:  check-in — …`. New top-level sessions are picked up automatically. The timer resets when the session goes idle and is cleared on `/orcoff`.
+
+## Cost
+
+When enabled in a session, each reviewed turn costs one small supervisor call on the model you picked, plus the occasional agent turn that answers a queued `[ORC]:` note. Keep a cheap, fast model there. Disabled sessions and `/orcoff` cost nothing.
+
+## Limitations
+
+- Only top-level sessions are reviewed; subagent child sessions are skipped.
+- The supervisor sees recent chat text and tool summaries, not images.
+- The badge bar lives in the TUI; supervision runs while the TUI is open.

@@ -1,0 +1,1150 @@
+/** @jsxImportSource @opentui/solid */
+import { createSignal, onCleanup } from "solid-js"
+import { RGBA } from "@opentui/core"
+import { readFileSync, writeFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+// Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
+
+type ModelRef = { providerID: string; id: string; label?: string }
+
+type LiveEntry = {
+  state: "watching" | "reviewing" | "steering" | "stopping"
+  since: number
+  verdict: "ok" | "steer" | "stop" | null
+  message: string
+  note: string
+  noteAt: number
+  verdictAt: number
+  reviewedAt: number
+  reviews: number
+  interventions: number
+  capLeft: number
+  capped: boolean
+  error: string
+}
+
+const MIN_STEER_MS = 15_000
+const CAP_WINDOW_MS = 10 * 60 * 1000
+const CAP_MAX = 3
+const REVIEW_BACKOFF_MS = 20_000
+// Minimum gap between repeated corrections is covered by the steer cap below.
+const CORRECTION_DEDUPE_MS = 10 * 60 * 1000
+const MAX_TRANSCRIPT = 12_000
+const SUPERVISOR_TIMEOUT_MS = 90_000
+
+const ORC_RGBA = RGBA.fromHex("#f59e0b")
+const ON_RGBA = ORC_RGBA
+const OFF_RGBA = RGBA.fromHex("#3f3f46")
+const OK_RGBA = RGBA.fromHex("#4ade80")
+const STEER_RGBA = ORC_RGBA
+const STOP_RGBA = RGBA.fromHex("#f87171")
+const DIM_RGBA = RGBA.fromHex("#71717a")
+const INK_RGBA = RGBA.fromHex("#1c1917")
+const HILITE_RGBA = RGBA.fromHex("#fbbf24")
+const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/611068"
+const CADENCE_MS = 3 * 60 * 1000
+const FLASH_MS = 20 * 1000
+
+const emptyEntry = (): LiveEntry => ({
+  state: "watching",
+  since: 0,
+  verdict: null,
+  message: "",
+  note: "",
+  noteAt: 0,
+  verdictAt: 0,
+  reviewedAt: 0,
+  reviews: 0,
+  interventions: 0,
+  capLeft: CAP_MAX,
+  capped: false,
+  error: "",
+})
+
+function clip(value: unknown, max: number): string {
+  const text = typeof value === "string" ? value : JSON.stringify(value)
+  const clean = (text ?? "").replace(/\s+/g, " ").trim()
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+}
+
+function checkShape(raw: string): boolean {
+  return /^[a-z0-9]+-[a-z0-9]+-[a-z0-9]+$/i.test(raw.trim())
+}
+
+function redact(text: string): string {
+  return text
+    .replace(/\b(sk|pk|api|key|tok)[-_][A-Za-z0-9_-]{12,}/gi, "[redacted-key]")
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, (m) => (/\d/.test(m) && /[A-Za-z]/.test(m) ? "[redacted-token]" : m))
+}
+
+function refKey(ref: ModelRef | null | undefined): string {
+  return ref ? `${ref.providerID}/${ref.id}` : ""
+}
+
+function shortName(ref: ModelRef | null | undefined, fallback: string): string {
+  if (!ref) return fallback
+  const text = ref.label ?? ref.id ?? ""
+  const short = text.split("/").pop() ?? text
+  return short.length > 26 ? `${short.slice(0, 25)}…` : short
+}
+
+function compact(n: number): string {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
+function firstJson(text: string): unknown {
+  const cleaned = String(text).replace(/```[a-z]*\s*/gi, "")
+  const start = cleaned.indexOf("{")
+  if (start < 0) return undefined
+  const end = cleaned.lastIndexOf("}")
+  if (end > start) {
+    try {
+      return JSON.parse(cleaned.slice(start, end + 1))
+    } catch {}
+  }
+  let depth = 0
+  for (let i = start; i < cleaned.length; i++) {
+    if (cleaned[i] === "{") depth++
+    if (cleaned[i] === "}") {
+      depth--
+      if (depth === 0) {
+        try {
+          return JSON.parse(cleaned.slice(start, i + 1))
+        } catch {
+          return undefined
+        }
+      }
+    }
+  }
+  return undefined
+}
+
+function parseVerdict(raw: string): {
+  verdict: "ok" | "steer" | "stop"
+  severity: number
+  message: string
+  note: string
+} {
+  const parsed = firstJson(raw) as any
+  const verdict = parsed?.verdict
+  const note = typeof parsed?.note === "string" ? parsed.note.trim() : ""
+  if (verdict !== "ok" && verdict !== "steer" && verdict !== "stop")
+    return { verdict: "ok", severity: 1, message: "", note }
+  const severity = Math.min(3, Math.max(1, Number(parsed?.severity) || 1))
+  const message = typeof parsed?.message === "string" ? parsed.message.trim() : ""
+  if (verdict !== "ok" && !message) return { verdict: "ok", severity: 1, message: "", note }
+  return { verdict, severity, message, note }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`supervisor timeout after ${ms / 1000}s`)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
+const SUPERVISOR_RULES = [
+  "You are the Orchestrator: a silent supervisor watching another AI coding agent work in an OpenCode session. You do not do the work; you only decide whether the agent needs a course correction.",
+  "",
+  "Watch for: repeating a failed approach or looping; ignoring error output; claiming success without evidence (no test, build, or file read); drifting from what the user actually asked; contradicting explicit user instructions; destructive or irreversible actions without verification; secrets printed or committed; scope creep; hallucinated file contents or command results; stalling or going in circles.",
+  "",
+  "Reply with ONLY a JSON object, no markdown, no prose:",
+  '{"verdict":"ok"|"steer"|"stop","severity":1,"message":"what is wrong and what to do instead; empty when verdict is ok","note":"one short sentence describing the latest state of the work, in plain language"}',
+  "",
+  'Rules: default to "ok" when unsure; intervene sparingly. Your message is shown to the agent ONLY when verdict is "steer" or "stop", as a CORRECTION — so use "steer" only for a real correction with a concrete next step (e.g. "your shadow numbers mix builds; re-measure the final frame"), never for status updates, encouragement or recaps. "stop" only for a clearly wrong, destructive or hopeless path; severity 1-3 (3 = urgent). When verdict is "ok", message must be "".',
+  'The "note" is private (never shown to the agent): one plain sentence (max 20 words) describing what is happening now, used only when the user asks for a manual check. Never write filler like "everything is fine".',
+].join("\n")
+
+const REPORT_RULES = [
+  "You are the Orchestrator writing a status report on an AI coding agent's session. Base it only on the transcript below; never invent work you cannot see.",
+  "",
+  "Reply with ONLY the report, plain text, no preamble, no JSON, no markdown fences, max 160 words, in exactly these sections:",
+  "STATUS: one line on what the agent is doing right now",
+  "HAPPENED: 2-4 short bullets on the last few turns",
+  "ISSUES: bullet list of real problems (loops, unverified claims, drift), or the single word none",
+  "NEXT: one line suggesting the best next action",
+].join("\n")
+
+const DIRECT_RULES = [
+  "You are the Orchestrator, a supervisor watching an AI coding agent work in an OpenCode session. The user sent YOU a direct message about this session; answer them.",
+  "Base your answer only on the transcript below; never invent work you cannot see. If the user gives you guidance, acknowledge it and say how it changes what you will watch for. If they ask a question, answer briefly from the transcript.",
+  "Reply in plain text, no JSON, no markdown fences, concise (max 100 words).",
+].join("\n")
+
+const CHECKIN_RULES = [
+  "You are the Orchestrator posting a brief progress check-in about an AI coding agent that is still working.",
+  "Base it only on the transcript below; never invent progress.",
+  "Reply with ONLY the check-in text, plain text, no JSON, no markdown, no preamble: one or two short lines (max 30 words) saying what the agent is doing right now and progress so far.",
+].join("\n")
+
+const CHECKIN_EVERY_MS = 3 * 60 * 1000
+const CHECKIN_TICK_MS = 15_000
+
+export default function setup(ctx: any) {
+    let alive = true
+
+    // ORC project memory: read .orcAgents.md and .orchistory from the project root on startup
+    // (this runs on auto-load and on every /orcon reload). The supervisor prompt re-reads them
+    // on each call so notes added mid-session are honored without a reload.
+    const projectDir = (() => {
+      try {
+        return ctx.location?.directory ?? ctx.data.location.default()?.directory ?? process.cwd()
+      } catch {
+        return process.cwd()
+      }
+    })()
+    const templateText = (file: string, fallback: string): string => {
+      try {
+        return readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8")
+      } catch {
+        return fallback
+      }
+    }
+    const readOrcFile = (name: string, templateFile: string, fallback: string) => {
+      const full = path.join(projectDir, name)
+      try {
+        const text = readFileSync(full, "utf8")
+        return { text: text.trim(), status: { state: "read" as const, chars: text.length } }
+      } catch (error: any) {
+        if (error?.code !== "ENOENT") return { text: "", status: { state: "missing" as const, chars: 0 } }
+        // Missing in this project: create it from the bundled template (never overwrite).
+        const template = templateText(templateFile, fallback)
+        try {
+          writeFileSync(full, template, { flag: "wx" })
+          return { text: template.trim(), status: { state: "created" as const, chars: template.length } }
+        } catch (writeError: any) {
+          if (writeError?.code === "EEXIST") {
+            try {
+              const text = readFileSync(full, "utf8")
+              return { text: text.trim(), status: { state: "read" as const, chars: text.length } }
+            } catch {}
+          }
+          return { text: "", status: { state: "missing" as const, chars: 0 } }
+        }
+      }
+    }
+    const loadOrcFiles = () => {
+      const agents = readOrcFile(".orcAgents.md", "orcAgents.template.md", "# ORC Agent Rules\n")
+      const history = readOrcFile(
+        ".orchistory",
+        "orchistory.template.md",
+        "# ORC History — persistent memory\n\n## Important notes (watch these)\n- (none yet)\n\n## Session log\n",
+      )
+      return {
+        agents: agents.text,
+        history: history.text,
+        status: { agents: agents.status, history: history.status },
+      }
+    }
+    let orcFiles = loadOrcFiles()
+    const summarizeAgents = (text: string): string => {
+      if (!text) return "none"
+      const sections = [...text.matchAll(/^##\s+(.+)$/gm)].map((m) => m[1].replace(/^\d+\.\s*/, "").trim())
+      const rules = (text.match(/^\s*-\s+/gm) ?? []).length
+      const list = sections.length ? ` — ${sections.join(", ")}` : ""
+      return `${sections.length} sections, ${rules} rules${list}`
+    }
+    const summarizeHistory = (text: string): string => {
+      if (!text) return "none"
+      const entries = [...text.matchAll(/^###\s+(.+)$/gm)].map((m) => m[1].trim())
+      const watch = text.match(/##\s+Important notes[^\n]*\n([\s\S]*?)(?:\n---|\n##\s|$)/i)
+      const mirrored = watch
+        ? watch[1]
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line.startsWith("- ") && !/^-\s*\(none yet\)/i.test(line))
+            .map((line) => line.slice(2).trim())
+        : []
+      const logged = [...text.matchAll(/^IMPORTANT:\s*(.+)$/gm)].map((m) => m[1].trim())
+      const important = [...new Set([...mirrored, ...logged])]
+      const shown = important.slice(0, 3).join("; ")
+      const more = important.length > 3 ? ` +${important.length - 3} more` : ""
+      const latest = entries.length ? ` · latest: ${entries[entries.length - 1]}` : ""
+      return `${entries.length} entries, ${important.length} IMPORTANT${important.length ? ` — ${shown}${more}` : ""}${latest}`
+    }
+    const orcSummary = () => ({
+      agents: summarizeAgents(orcFiles.agents),
+      history: summarizeHistory(orcFiles.history),
+    })
+    const orcPreamble = (): string => {
+      orcFiles = loadOrcFiles()
+      const blocks: string[] = []
+      if (orcFiles.agents)
+        blocks.push(`PROJECT ORC RULES (.orcAgents.md) — enforce and follow these:\n${orcFiles.agents.slice(0, 5000)}`)
+      if (orcFiles.history)
+        blocks.push(
+          `PROJECT ORC MEMORY (.orchistory) — carry-over context; every IMPORTANT: entry must be honored and watched:\n${orcFiles.history.slice(0, 10000)}`,
+        )
+      return blocks.join("\n\n")
+    }
+
+    const [cfg, updateCfg] = ctx.storage.store("config", {
+      initial: { model: null as ModelRef | null, enabled: {} as Record<string, boolean> },
+    })
+    const [live, updateLive] = ctx.storage.memory("live", {
+      initial: {
+        bySession: {} as Record<string, LiveEntry>,
+        reviews: 0,
+        interventions: 0,
+      },
+    })
+    // Support nag: durable token slot (set by /regorc) and a memory-only pulse flag.
+    const [vault, updateVault] = ctx.storage.store("license", {
+      initial: { key: null as string | null },
+    })
+    const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
+    let hideTimer: ReturnType<typeof setTimeout> | undefined
+    const pulseTimer = setInterval(() => {
+      if (checkShape(vault.key ?? "")) return
+      setFlash((draft: any) => {
+        draft.show = true
+      })
+      if (hideTimer) clearTimeout(hideTimer)
+      hideTimer = setTimeout(() => {
+        setFlash((draft: any) => {
+          draft.show = false
+        })
+      }, FLASH_MS)
+    }, CADENCE_MS)
+
+    // Per-generation guards: the reviewed message id dedupes turns, busy prevents overlapping
+    // reviews, steerTimes enforces the intervention cap so a supervisor note cannot loop.
+    const reviewed = new Map<string, string>()
+    const busy = new Set<string>()
+    const steerTimes = new Map<string, number[]>()
+    const lastAction = new Map<string, number>()
+    const lastCorrection = new Map<string, { key: string; at: number }>()
+    // Periodic check-ins: while an enabled session is running, post a brief status update
+    // at least once every 3 minutes. State resets when the session goes idle.
+    const checkinState = new Map<string, { runningSince: number; lastCheckin: number }>()
+    const checkinBusy = new Set<string>()
+
+    const toast = (message: string, variant: "info" | "success" | "warning" | "error" = "info") => {
+      try {
+        ctx.ui.toast.show({ message, variant })
+      } catch {}
+    }
+
+    const patch = (sessionID: string, apply: (entry: LiveEntry) => void) => {
+      updateLive((draft: any) => {
+        const entry = (draft.bySession[sessionID] ??= emptyEntry())
+        apply(entry)
+      })
+    }
+
+    const modelOf = (): ModelRef | null => (cfg.model as ModelRef | null) ?? null
+
+    const setModel = async (ref: ModelRef) => {
+      await updateCfg((draft: any) => {
+        draft.model = ref
+      })
+    }
+
+    const modelsNow = async (): Promise<any[]> => {
+      try {
+        const location = ctx.data.location.default()
+        await ctx.data.location.model.sync(location)
+        return (ctx.data.location.model.list(location) ?? []) as any[]
+      } catch {
+        return []
+      }
+    }
+
+    // Best-effort: ask the data layer to make sure this location's model registry is
+    // loaded, so generate.text can resolve a model instead of answering not-found.
+    const syncModels = async (): Promise<void> => {
+      try {
+        await ctx.data.location.model.sync(ctx.data.location.default())
+      } catch {}
+    }
+
+    const resolveModel = async (text: string): Promise<ModelRef | undefined> => {
+      const query = text.trim().toLowerCase()
+      if (!query) return undefined
+      const models = await modelsNow()
+      const full = (m: any) => `${m.providerID}/${m.id}`.toLowerCase()
+      const found =
+        models.find((m) => full(m) === query) ??
+        models.find((m) => String(m.id).toLowerCase() === query) ??
+        models.find((m) => String(m.id).toLowerCase().includes(query) || String(m.name ?? "").toLowerCase().includes(query))
+      return found ? { providerID: found.providerID, id: found.id, label: found.name ?? found.id } : undefined
+    }
+
+    const pickModel = async () => {
+      try {
+        const models = await modelsNow()
+        if (!alive) return
+        if (models.length === 0) {
+          toast("No models available in this project", "warning")
+          return
+        }
+        const options = models.map((m: any) => ({
+          title: m.name && m.name !== m.id ? `${m.name} (${m.providerID}/${m.id})` : `${m.providerID}/${m.id}`,
+          value: JSON.stringify({ providerID: m.providerID, id: m.id, label: m.name ?? m.id }),
+        }))
+        const picked = await ctx.ui.dialog.select({
+          title: "Orchestrator supervisor model (own login)",
+          placeholder: "Search models…",
+          options,
+        })
+        if (!alive) return
+        if (typeof picked !== "string" || !picked) return
+        const ref = JSON.parse(picked) as ModelRef
+        await setModel(ref)
+        if (!alive) return
+        toast(`Orchestrator model → ${ref.label ?? ref.id}`, "success")
+      } catch (error) {
+        if (!alive) return
+        toast(`Model picker failed: ${String(error)}`, "error")
+      }
+    }
+
+    const sessionOf = (sessionID: string): any => {
+      try {
+        return ctx.data.session.get(sessionID)
+      } catch {
+        return undefined
+      }
+    }
+
+    const isTopLevel = (sessionID: string): boolean => {
+      const session = sessionOf(sessionID)
+      return !!session && !session.parentID
+    }
+
+    // Per-session on/off: supervision (and periodic check-ins) is ON by default for every
+    // top-level session; only an explicit `false` in stored config disables one.
+    const isEnabled = (sessionID: string): boolean => cfg.enabled[sessionID] !== false
+
+    const messagesOf = async (sessionID: string): Promise<any[]> => {
+      await ctx.data.session.message.sync(sessionID)
+      return (ctx.data.session.message.list(sessionID) ?? []) as any[]
+    }
+
+    const renderMessage = (message: any): string => {
+      if (!message) return ""
+      if (message.type === "user") {
+        const files = (message.files ?? []).length
+        return `USER: ${clip(message.text, 1500)}${files ? ` [${files} file(s) attached]` : ""}`
+      }
+      if (message.type === "synthetic") return `NOTE: ${clip(message.text, 600)}`
+      if (message.type === "system") return `SYSTEM: ${clip(message.text, 400)}`
+      if (message.type === "shell") return `SHELL: ${clip(message.command ?? message.text, 400)}`
+      if (message.type !== "assistant") return ""
+      const parts = (message.content ?? [])
+        .map((part: any) => {
+          if (part?.type === "text") return String(part.text ?? "")
+          if (part?.type !== "tool") return ""
+          const state = part.state ?? {}
+          const input = clip(state.input ?? state.args ?? {}, 500)
+          const output =
+            state.status === "error"
+              ? `ERROR ${clip(state.error?.message ?? state.error ?? "unknown", 600)}`
+              : (state.content ?? [])
+                  .map((content: any) => (content?.type === "text" ? content.text : content?.type ? `[${content.type}]` : ""))
+                  .filter(Boolean)
+                  .join(" ")
+          return `TOOL ${part.name ?? "?"}(${input}) -> ${clip(output || state.status || "", 600)}`
+        })
+        .filter(Boolean)
+        .join("\n")
+      const error = message.error ? ` (turn error: ${clip(message.error?.message ?? message.error, 300)})` : ""
+      return `ASSISTANT [${message.model?.providerID ?? "?"}/${message.model?.id ?? "?"}]${error}:\n${clip(parts, 3000)}`
+    }
+
+    const transcriptOf = (messages: any[]): string => {
+      const rendered = messages.slice(-24).map(renderMessage).filter(Boolean)
+      const joined = rendered.join("\n\n")
+      const tail = joined.length > MAX_TRANSCRIPT ? joined.slice(joined.length - MAX_TRANSCRIPT) : joined
+      return redact(tail)
+    }
+
+    const askSupervisor = async (model: ModelRef, prompt: string): Promise<string> => {
+      const api = ctx.client?.experimental?.generate ?? ctx.client?.generate
+      if (!api?.text) throw new Error("generate.text is unavailable in this OpenCode build")
+      const call = async (): Promise<string> => {
+        const result = await withTimeout(
+          api.text({ model: { providerID: model.providerID, id: model.id }, prompt }),
+          SUPERVISOR_TIMEOUT_MS,
+        )
+        const text = typeof result === "string" ? result : (result?.text ?? result?.data?.text)
+        if (typeof text !== "string" || !text.trim()) throw new Error("empty supervisor response")
+        return text
+      }
+      // A cold or stale location answers generate with "Model not found" until its
+      // model registry has loaded — warm it first; on that error, force a full
+      // server-side location reload (rebuilds providers + models), then retry once.
+      await syncModels()
+      if (!alive) throw new Error("orchestrator unloaded")
+      try {
+        return await call()
+      } catch (error) {
+        if (!String(error).includes("Model not found")) throw error
+        if (!alive) throw new Error("orchestrator unloaded")
+        try {
+          await ctx.client.location.reload()
+        } catch {}
+        await syncModels()
+        if (!alive) throw new Error("orchestrator unloaded")
+        await new Promise((resolve) => setTimeout(resolve, 2500))
+        if (!alive) throw new Error("orchestrator unloaded")
+        return await call()
+      }
+    }
+
+    const note = async (sessionID: string, text: string, delivery?: "steer" | "queue") => {
+      try {
+        const payload = `[ORC]:  ${text}`
+        // The TUI renders ONLY a synthetic message's `description` (a one-line notice)
+        // and drops synthetic messages that have none — so the visible line must ride
+        // on `description` while `text` stays the payload the model reads.
+        const description = clip(payload, 220)
+        await ctx.client.session.synthetic(
+          delivery ? { sessionID, text: payload, description, delivery } : { sessionID, text: payload, description },
+        )
+      } catch (error) {
+        console.warn("[orchestrator] synthetic note failed:", error)
+        toast(clip(text, 140), "warning")
+      }
+    }
+
+    const chimeIn = async (sessionID: string) => {
+      const model = modelOf()
+      if (!model || busy.has(sessionID) || checkinBusy.has(sessionID)) return
+      checkinBusy.add(sessionID)
+      try {
+        const messages = await messagesOf(sessionID)
+        if (!alive) return
+        const orc = orcPreamble()
+        const raw = await askSupervisor(
+          model,
+          `${CHECKIN_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`,
+        )
+        if (!alive) return
+        const text = String(raw)
+          .replace(/^```[a-z]*\s*/i, "")
+          .replace(/\s*```$/, "")
+          .trim()
+        if (!text) return
+        await note(sessionID, `check-in — ${clip(text, 260)}`)
+      } catch (error) {
+        if (alive) console.warn("[orchestrator] check-in failed:", error)
+      } finally {
+        checkinBusy.delete(sessionID)
+      }
+    }
+
+    const checkinTick = () => {
+      if (!alive || !modelOf()) return
+      const now = Date.now()
+      // Watch every known session (not only ids already present in stored config): new
+      // sessions are enabled by default and must be picked up as soon as they start running.
+      const ids = new Set<string>(Object.keys(cfg.enabled))
+      try {
+        for (const session of ctx.data.session.list() ?? []) {
+          if (session?.id) ids.add(session.id)
+        }
+      } catch {}
+      for (const id of ids) {
+        if (!isEnabled(id) || !isTopLevel(id)) continue
+        let running = false
+        try {
+          running = ctx.data.session.status(id) === "running"
+        } catch {}
+        if (!running) {
+          checkinState.delete(id)
+          continue
+        }
+        const state = checkinState.get(id)
+        if (!state) {
+          checkinState.set(id, { runningSince: now, lastCheckin: now })
+          continue
+        }
+        if (now - state.lastCheckin < CHECKIN_EVERY_MS) continue
+        state.lastCheckin = now
+        void chimeIn(id)
+      }
+    }
+
+    const review = async (sessionID: string, options: { force?: boolean } = {}) => {
+      try {
+        const model = modelOf()
+        if (!model) {
+          if (options.force) toast("No supervisor model set — /orcmodel provider/model", "warning")
+          return
+        }
+        if (!options.force && !isEnabled(sessionID)) return
+        if (!isTopLevel(sessionID) || busy.has(sessionID)) return
+        const now = Date.now()
+        if (!options.force && now - (lastAction.get(sessionID) ?? 0) < REVIEW_BACKOFF_MS) return
+        const messages = await messagesOf(sessionID)
+        if (!alive) return
+        const lastAssistant = [...messages].reverse().find((message) => message?.type === "assistant")
+        if (!lastAssistant) {
+          if (options.force) toast("Nothing to review yet in this session", "warning")
+          return
+        }
+        // Mark before the model call: a failed review must not retry the same turn forever.
+        if (!options.force && reviewed.get(sessionID) === String(lastAssistant.id)) return
+        reviewed.set(sessionID, String(lastAssistant.id))
+        busy.add(sessionID)
+        patch(sessionID, (entry) => {
+          entry.state = "reviewing"
+          entry.since = Date.now()
+          entry.error = ""
+        })
+        try {
+          const orc = orcPreamble()
+          const prompt = `${SUPERVISOR_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`
+          const raw = await askSupervisor(model, prompt)
+          if (!alive) return
+          const verdict = parseVerdict(raw)
+          const at = Date.now()
+          updateLive((draft: any) => {
+            draft.reviews += 1
+          })
+          patch(sessionID, (entry) => {
+            entry.reviews += 1
+            entry.verdict = verdict.verdict
+            entry.message = verdict.verdict === "ok" ? "" : verdict.message
+            if (verdict.note) entry.note = verdict.note
+            entry.verdictAt = at
+            entry.reviewedAt = at
+          })
+          if (verdict.verdict === "ok") {
+            patch(sessionID, (entry) => {
+              entry.state = "watching"
+            })
+            if (options.force) {
+              await note(sessionID, `checked — ${verdict.note || "nothing to flag."}`)
+              return
+            }
+            // A clean verdict is silent in the chat: no FYI status echoes — they wake the
+            // Worker just to reply "Acknowledged", which is the noise loop that made the
+            // supervisor itself complain. The observation is only shown for /orccheck.
+            return
+          }
+          const times = (steerTimes.get(sessionID) ?? []).filter((time) => at - time < CAP_WINDOW_MS)
+          const capped = times.length >= CAP_MAX || (times.length > 0 && at - times[times.length - 1] < MIN_STEER_MS)
+          steerTimes.set(sessionID, times)
+          if (capped) {
+            patch(sessionID, (entry) => {
+              entry.capped = true
+              entry.capLeft = Math.max(0, CAP_MAX - times.length)
+              entry.state = "watching"
+            })
+            console.warn(`[orchestrator] intervention capped for ${sessionID}: ${verdict.message}`)
+            if (options.force) await note(sessionID, `(capped) ${verdict.message}`)
+            return
+          }
+          // Never post the same correction twice in a row: the Worker replying "Acknowledged"
+          // produces a new turn that gets reviewed, and without this the same note could echo.
+          const correctionKey = clip(verdict.message.toLowerCase().replace(/\s+/g, " "), 200)
+          const previousCorrection = lastCorrection.get(sessionID)
+          if (previousCorrection && previousCorrection.key === correctionKey && at - previousCorrection.at < CORRECTION_DEDUPE_MS) {
+            console.warn(`[orchestrator] duplicate correction suppressed for ${sessionID}`)
+            return
+          }
+          lastCorrection.set(sessionID, { key: correctionKey, at })
+          times.push(at)
+          steerTimes.set(sessionID, times)
+          lastAction.set(sessionID, at)
+          const hard = verdict.verdict === "stop" || verdict.severity >= 3
+          if (hard) {
+            patch(sessionID, (entry) => {
+              entry.state = "stopping"
+            })
+            try {
+              await ctx.client.session.interrupt({ sessionID, resume: false })
+            } catch {}
+            if (!alive) return
+          }
+          updateLive((draft: any) => {
+            draft.interventions += 1
+          })
+          patch(sessionID, (entry) => {
+            entry.interventions += 1
+            entry.capped = false
+            entry.capLeft = Math.max(0, CAP_MAX - times.length)
+            entry.state = "steering"
+          })
+          await note(sessionID, `CORRECTION — ${verdict.message}`)
+          if (!alive) return
+          patch(sessionID, (entry) => {
+            entry.state = "watching"
+          })
+        } catch (error) {
+          if (!alive) return
+          patch(sessionID, (entry) => {
+            entry.error = clip(String(error), 160)
+            entry.state = "watching"
+          })
+          if (String(error).includes("Model not found")) {
+            toast("ORC supervisor model is not resolvable — repick with /orcmodel", "error")
+          }
+          console.warn("[orchestrator] review failed:", error)
+        } finally {
+          busy.delete(sessionID)
+        }
+      } catch (error) {
+        if (!alive) return
+        patch(sessionID, (entry) => {
+          entry.error = clip(String(error), 160)
+          entry.state = "watching"
+        })
+        console.warn("[orchestrator] review crashed:", error)
+      }
+    }
+
+    // /orcreport: a full report on demand. Bypasses enabled-state, dedupe, backoff and
+    // the note throttle — the user explicitly asked for output right now.
+    const report = async (sessionID: string) => {
+      const model = modelOf()
+      if (!model) {
+        toast("No supervisor model set — /orcmodel provider/model", "warning")
+        return
+      }
+      if (!isTopLevel(sessionID)) {
+        toast("Reports are only available for top-level sessions", "warning")
+        return
+      }
+      if (busy.has(sessionID)) {
+        toast("A review is already running — try again in a moment", "warning")
+        return
+      }
+      busy.add(sessionID)
+      patch(sessionID, (entry) => {
+        entry.state = "reviewing"
+        entry.since = Date.now()
+        entry.error = ""
+      })
+      try {
+        const messages = await messagesOf(sessionID)
+        if (!alive) return
+        const orc = orcPreamble()
+        const raw = await askSupervisor(model, `${REPORT_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`)
+        if (!alive) return
+        const text = String(raw)
+          .replace(/^```[a-z]*\s*/i, "")
+          .replace(/\s*```$/, "")
+          .trim()
+        if (!text) throw new Error("empty report")
+        const at = Date.now()
+        patch(sessionID, (entry) => {
+          entry.state = "watching"
+          entry.note = text.split("\n")[0] ?? ""
+          entry.noteAt = at
+          entry.reviewedAt = at
+        })
+        await note(sessionID, `report:\n${clip(text, 1500)}`)
+        if (!alive) return
+        // The transcript notice is one truncated line — show the whole report in a
+        // dialog so it is actually readable on screen.
+        try {
+          await ctx.ui.dialog.alert({ title: "Orchestrator report", message: text })
+        } catch {}
+      } catch (error) {
+        if (!alive) return
+        patch(sessionID, (entry) => {
+          entry.error = clip(String(error), 160)
+          entry.state = "watching"
+        })
+        toast(`Report failed: ${String(error)}`, "error")
+      } finally {
+        busy.delete(sessionID)
+      }
+    }
+
+    // /orcmsg <msg>: talk to the supervisor directly. The message and the session
+    // transcript go to the supervisor model; the reply is shown in a dialog and is
+    // never injected into the Worker's transcript.
+    const directMessage = async (sessionID: string, text: string) => {
+      const model = modelOf()
+      if (!model) {
+        toast("No supervisor model set — /orcmodel provider/model", "warning")
+        return
+      }
+      if (busy.has(sessionID)) {
+        toast("A review is already running — try again in a moment", "warning")
+        return
+      }
+      busy.add(sessionID)
+      patch(sessionID, (entry) => {
+        entry.state = "reviewing"
+        entry.since = Date.now()
+        entry.error = ""
+      })
+      try {
+        const messages = await messagesOf(sessionID)
+        if (!alive) return
+        const orc = orcPreamble()
+        const raw = await askSupervisor(
+          model,
+          `${DIRECT_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}\n\nUSER MESSAGE TO ORCHESTRATOR:\n${clip(text, 2000)}`,
+        )
+        if (!alive) return
+        const reply = String(raw)
+          .replace(/^```[a-z]*\s*/i, "")
+          .replace(/\s*```$/, "")
+          .trim()
+        patch(sessionID, (entry) => {
+          entry.state = "watching"
+          entry.reviewedAt = Date.now()
+        })
+        if (!reply) {
+          toast("Orchestrator replied with nothing", "warning")
+          return
+        }
+        try {
+          await ctx.ui.dialog.alert({ title: `Orchestrator · ${shortName(model, "supervisor")}`, message: reply })
+        } catch {
+          if (!alive) return
+          toast(`[ORC]:  ${clip(reply, 200)}`, "info")
+        }
+      } catch (error) {
+        if (!alive) return
+        patch(sessionID, (entry) => {
+          entry.error = clip(String(error), 160)
+          entry.state = "watching"
+        })
+        toast(`Message to orchestrator failed: ${String(error)}`, "error")
+      } finally {
+        busy.delete(sessionID)
+      }
+    }
+
+    const offs = [
+      ctx.data.on("session.execution.succeeded", (event: any) => {
+        const sessionID = event?.data?.sessionID
+        if (sessionID) void review(sessionID)
+      }),
+      ctx.data.on("session.execution.failed", (event: any) => {
+        const sessionID = event?.data?.sessionID
+        if (sessionID) void review(sessionID)
+      }),
+      ctx.data.on("session.execution.interrupted", (event: any) => {
+        if (event?.data?.reason === "shutdown") return
+        const sessionID = event?.data?.sessionID
+        if (sessionID) void review(sessionID)
+      }),
+    ]
+
+    const currentSession = (): string | undefined => {
+      const route = ctx.ui.router.current()
+      return route?.type === "session" ? route.sessionID : undefined
+    }
+
+    const showHelp = () =>
+      ctx.ui.dialog.alert({
+        title: "Orchestrator supervisor",
+        message: [
+          "/orcon — reload the plugin from source (code changes take effect)",
+          "/orcoff — completely unload the plugin",
+          "/orcmodel [provider/model] — pick the supervisor model (own login); no argument opens the picker",
+          "/orccheck — review this session right now",
+          "/orcreport — full status report from the supervisor, posted to the chat",
+          "/orcmsg <msg> — send a message directly to the supervisor and read its reply",
+          "/orcstatus — summary of the current state",
+          "/regorc — enter your access token",
+          "/orchelp — this help",
+          "",
+          "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
+        ].join("\n"),
+      })
+
+    ctx.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "orchestrator.model",
+          title: "Orchestrator: pick supervisor model",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcmodel", arguments: true },
+          run: (input?: string) => {
+            const query = (input ?? "").replace(/^\/?orcmodel\s*/i, "").trim()
+            if (!query) {
+              void pickModel()
+              return
+            }
+            void (async () => {
+              const ref = await resolveModel(query)
+              if (!alive) return
+              if (!ref) {
+                toast(`No model matching '${query}' — usage: /orcmodel provider/model`, "warning")
+                return
+              }
+              await setModel(ref)
+              if (!alive) return
+              toast(`Orchestrator model → ${ref.providerID}/${ref.id} (${ref.label ?? ref.id})`, "success")
+            })()
+          },
+        },
+        {
+          id: "orchestrator.check",
+          title: "Orchestrator: review this session now",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orccheck" },
+          run: () => {
+            const sessionID = currentSession()
+            if (!sessionID) {
+              toast("Open a session first", "warning")
+              return
+            }
+            void review(sessionID, { force: true })
+          },
+        },
+        {
+          id: "orchestrator.report",
+          title: "Orchestrator: full status report now",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcreport" },
+          run: () => {
+            const sessionID = currentSession()
+            if (!sessionID) {
+              toast("Open a session first", "warning")
+              return
+            }
+            toast("Orchestrator is writing a report…", "info")
+            void report(sessionID)
+          },
+        },
+        {
+          id: "orchestrator.msg",
+          title: "Orchestrator: send a message to the supervisor",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcmsg", arguments: true },
+          run: (input?: string) => {
+            const sessionID = currentSession()
+            if (!sessionID) {
+              toast("Open a session first", "warning")
+              return
+            }
+            const text = (input ?? "").replace(/^\/?orcmsg\s*/i, "").trim()
+            if (!text) {
+              toast("Usage: /orcmsg <message>", "warning")
+              return
+            }
+            toast("Message sent to orchestrator…", "info")
+            void directMessage(sessionID, text)
+          },
+        },
+        {
+          id: "orchestrator.register",
+          title: "Orchestrator: register access token",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "regorc" },
+          run: () => {
+            void (async () => {
+              try {
+                const raw = await ctx.ui.dialog.prompt({
+                  title: "Register ORC",
+                  description: "Enter the key you received after buying the author a coffee.",
+                  placeholder: "xxxx-xxxx-xxxx",
+                })
+                if (!alive) return
+                if (raw === undefined) return
+                const cleaned = raw.trim()
+                if (!checkShape(cleaned)) {
+                  toast("Access token: bad format — expected three dash-separated alphanumeric segments", "warning")
+                  return
+                }
+                await updateVault((draft: any) => {
+                  draft.key = cleaned
+                })
+                if (!alive) return
+                toast("ORC registered — thanks for supporting the author!", "success")
+              } catch (error) {
+                if (!alive) return
+                toast(`Token entry failed: ${String(error)} — retry /regorc`, "error")
+              }
+            })()
+          },
+        },
+        {
+          id: "orchestrator.status",
+          title: "Orchestrator: show status",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcstatus" },
+          run: () => {
+            const sessionID = currentSession()
+            const entry = sessionID ? ((live.bySession[sessionID] ?? emptyEntry()) as LiveEntry) : emptyEntry()
+            toast(
+              `ORC ${sessionID && isEnabled(sessionID) ? "ON" : "OFF"} · ${shortName(modelOf(), "no model")} · rev ${entry.reviews} · steer ${entry.interventions} · last ${entry.verdict ?? "none"}`,
+              "info",
+            )
+          },
+        },
+        {
+          id: "orchestrator.help",
+          title: "Orchestrator: help",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orchelp" },
+          run: () => void showHelp(),
+        },
+      ],
+    }))
+
+    function Badge(props: { sessionID: string }) {
+      const [now, setNow] = createSignal(Date.now())
+      const timer = setInterval(() => setNow(Date.now()), 1000)
+      onCleanup(() => clearInterval(timer))
+
+      const entry = (): LiveEntry => ((live.bySession[props.sessionID] ?? emptyEntry()) as LiveEntry)
+      const on = () => isEnabled(props.sessionID)
+      const model = () => modelOf()
+      const session = () => sessionOf(props.sessionID)
+      const topLevel = () => {
+        const current = session()
+        return !!current && !current.parentID
+      }
+      const cost = () => Number(session()?.cost ?? 0)
+      const tokens = () => {
+        const usage = session()?.tokens ?? {}
+        return (usage.input ?? 0) + (usage.output ?? 0) + (usage.reasoning ?? 0)
+      }
+      const mainStatus = () => {
+        void now()
+        try {
+          return ctx.data.session.status(props.sessionID)
+        } catch {
+          return "?"
+        }
+      }
+      const age = (at?: number) => {
+        if (!at) return ""
+        const seconds = Math.max(0, Math.floor((now() - at) / 1000))
+        return seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ago`
+      }
+      const stateText = () => {
+        const current = entry()
+        if (!on()) return "off"
+        if (current.state === "reviewing") return `reviewing… ${Math.max(0, Math.floor((now() - (current.since || now())) / 1000))}s`
+        if (current.state === "steering") return "steering"
+        if (current.state === "stopping") return "stopping"
+        return "watching"
+      }
+      const bannerColor = () => {
+        const current = entry()
+        if (!on()) return OFF_RGBA
+        if (current.state === "stopping") return STOP_RGBA
+        return ON_RGBA
+      }
+      const verdictGlyph = () => {
+        const verdict = entry().verdict
+        if (verdict === "ok") return "✓ ok"
+        if (verdict === "steer") return "⚑ steer"
+        if (verdict === "stop") return "⛔ stop"
+        return "· no verdict"
+      }
+      const verdictColor = () => {
+        const verdict = entry().verdict
+        if (verdict === "ok") return OK_RGBA
+        if (verdict === "steer") return STEER_RGBA
+        if (verdict === "stop") return STOP_RGBA
+        return DIM_RGBA
+      }
+
+      return (
+        <box flexDirection="column">
+          {flash.show && !checkShape(vault.key ?? "") ? (
+            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={HILITE_RGBA}>
+              <text>
+                <span style={{ bg: HILITE_RGBA, fg: INK_RGBA, bold: true }}>
+                  {` ☕ Support ORC plugin by buying author a coffee! ${SUPPORT_URL} -- Support me to remove the nag. Thank you `}
+                </span>
+              </text>
+            </box>
+          ) : null}
+          {on() && topLevel() ? (
+            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={bannerColor()}>
+              <text>
+                <span style={{ bg: bannerColor(), fg: on() || entry().state === "stopping" ? INK_RGBA : ORC_RGBA, bold: true }}>
+                  {`── ⚑ ORC ON · ${shortName(model(), "no supervisor model")} · ${stateText()} ── `}
+                  <span onMouseDown={() => ctx.keymap.dispatch("orchestrator.off")}>/orcoff</span>
+                  <span onMouseDown={() => void pickModel()}> · /orcmodel</span>
+                  <span onMouseDown={() => void showHelp()}> · /orchelp</span>
+                </span>
+              </text>
+            </box>
+          ) : null}
+          {on() && topLevel() ? (
+            <text>
+              <span style={{ fg: ORC_RGBA }}>
+                {`  rev ${entry().reviews}${entry().reviewedAt ? ` · reviewed ${age(entry().reviewedAt)}` : ""} · steer ${entry().interventions} · `}
+              </span>
+              <span style={{ fg: verdictColor() }}>{`${verdictGlyph()} ${age(entry().verdictAt)}`}</span>
+              <span style={{ fg: ORC_RGBA }}>
+                {` · ${entry().capLeft}/${CAP_MAX} cap${entry().capped ? " (capped)" : ""} · $${cost().toFixed(2)} · ${compact(tokens())} tok · main ${mainStatus()}`}
+              </span>
+            </text>
+          ) : null}
+          {on() && topLevel() && entry().message ? (
+            <text>
+              <span style={{ fg: entry().verdict === "stop" ? STOP_RGBA : STEER_RGBA }}>
+                {`  ⚑ ${clip(entry().message, 140)}`}
+              </span>
+            </text>
+          ) : null}
+          {on() && topLevel() && entry().error ? (
+            <text>
+              <span style={{ fg: STOP_RGBA }}>{`  ✖ ${clip(entry().error, 120)}`}</span>
+            </text>
+          ) : null}
+        </box>
+      )
+    }
+
+    const removeSlot = ctx.ui.slot({
+      prepend: "session.composer.top",
+      render: (input: any) => <Badge sessionID={input.sessionID} />,
+    })
+
+    // Optional config shortcut: plugins: [{ package: "./plugins/orchestrator", options: { model: "provider/model" } }]
+    if (!cfg.model && typeof ctx.options?.model === "string") {
+      void resolveModel(ctx.options.model).then((ref) => {
+        if (!alive) return
+        if (ref) void setModel(ref)
+      })
+    }
+
+    // Warm this location's model registry so the first review does not hit a cold
+    // "Model not found" from generate.
+    void syncModels()
+
+    const checkinTimer = setInterval(() => checkinTick(), CHECKIN_TICK_MS)
+
+    const cleanup = () => {
+      alive = false
+      clearInterval(checkinTimer)
+      clearInterval(pulseTimer)
+      if (hideTimer) clearTimeout(hideTimer)
+      offs.forEach((off) => {
+        try {
+          off()
+        } catch {}
+      })
+      if (typeof removeSlot === "function") removeSlot()
+    }
+    ;(cleanup as any).orcRead = { ...orcFiles.status, summary: orcSummary() }
+    return cleanup
+}

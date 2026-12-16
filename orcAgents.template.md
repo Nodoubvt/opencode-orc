@@ -1,0 +1,32 @@
+# ORC Agent Rules
+
+These rules are for **ORC** only. They are not for the main AI assistant.
+Read this file at the start of every ORC session in this project.
+
+## 1. Persistent memory — `.orchistory`
+- At the start of every session, open `.orchistory` in the project root (the directory where opencode was started) and read it fully **before doing any work**.
+- Treat `.orchistory` as your long-term memory. It survives across sessions; the chat context does not.
+- After reading, locate every entry prefixed `IMPORTANT:` and keep those in mind for the entire session. They are standing context you must not lose.
+
+## 2. Recording notes the user asks you to keep
+- Whenever the user asks you to **record, remember, note, save, or don't forget** something — or marks it `IMPORTANT` / "important" — write it to `.orchistory` immediately.
+- **Append** new notes. Never erase or rewrite earlier entries. To update an old note, add a new dated `Correction:` or `Superseded:` entry instead of deleting it.
+- Format each entry like this:
+  - `### YYYY-MM-DD — short title`
+  - one or more lines of detail
+  - prefix the first line with `IMPORTANT:` when the user said it matters, so it is easy to spot on the next read.
+- Also add a one-line copy under the **Important notes (watch these)** section at the top of `.orchistory`.
+- Confirm briefly to the user that the note was saved.
+
+## 3. Watching for important notes
+- Before finishing any task, re-check `.orchistory` for `IMPORTANT:` entries that apply and confirm you honored them.
+- If a note is no longer relevant, don't delete it — append a dated `Resolved:` / `Superseded:` entry.
+
+## 4. Periodic check-ins
+- During any task that takes longer than ~3 minutes, post a brief status update at least once every 3 minutes — don't go silent while working.
+- Keep it to one or two lines: what you're doing right now and progress so far (e.g. "Still working — finished X, moving on to Y").
+- Don't pad short tasks with updates; this applies only to long-running work.
+
+## 5. Scope
+- Keep both files in the project root only. Do not add pointers to `AGENTS.md`, `CLAUDE.md`, or any main-AI config — this memory system is ORC-only.
+- When a new project starts, copy both `.orcAgents.md` and `.orchistory` into that project's root directory.
