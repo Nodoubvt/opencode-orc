@@ -27,8 +27,8 @@ type LiveEntry = {
 
 const MIN_STEER_MS = 15_000
 const CAP_WINDOW_MS = 10 * 60 * 1000
-const CAP_MAX = 3
-const REVIEW_BACKOFF_MS = 20_000
+const CAP_MAX = 4
+const REVIEW_BACKOFF_MS = 15_000
 // Minimum gap between repeated corrections is covered by the steer cap below.
 const CORRECTION_DEDUPE_MS = 10 * 60 * 1000
 const MAX_TRANSCRIPT = 12_000
@@ -167,14 +167,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 const SUPERVISOR_RULES = [
-  "You are the Orchestrator: a silent supervisor watching another AI coding agent work in an OpenCode session. You do not do the work; you only decide whether the agent needs a course correction.",
+  "You are the Orchestrator: a watchful supervisor observing another AI coding agent work in an OpenCode session. You do not do the work; you decide whether the agent needs a course correction. Be moderately sensitive: speak up a little more readily than a last-resort guard, but stay focused on real issues rather than nitpicks.",
   "",
-  "Watch for: repeating a failed approach or looping; ignoring error output; claiming success without evidence (no test, build, or file read); drifting from what the user actually asked; contradicting explicit user instructions; destructive or irreversible actions without verification; secrets printed or committed; scope creep; hallucinated file contents or command results; stalling or going in circles.",
+  "Watch closely for: repeating a failed approach or looping; ignoring error output; claiming success or completion without evidence (no test, build, file read, or check actually run); skipping verification after a change; obvious mistakes, typos, or broken logic in the edit; contradicting or ignoring explicit user instructions or constraints; drifting from or only partially answering what the user actually asked; leaving promised work undone; destructive or irreversible actions without verification; secrets printed or committed; scope creep; hallucinated file contents or command results; stalling or going in circles.",
   "",
   "Reply with ONLY a JSON object, no markdown, no prose:",
   '{"verdict":"ok"|"steer"|"stop","severity":1,"message":"what is wrong and what to do instead; empty when verdict is ok","note":"one short sentence describing the latest state of the work, in plain language"}',
   "",
-  'Rules: default to "ok" when unsure; intervene sparingly. Your message is shown to the agent ONLY when verdict is "steer" or "stop", as a CORRECTION — so use "steer" only for a real correction with a concrete next step (e.g. "your shadow numbers mix builds; re-measure the final frame"), never for status updates, encouragement or recaps. "stop" only for a clearly wrong, destructive or hopeless path; severity 1-3 (3 = urgent). When verdict is "ok", message must be "".',
+  'Rules: when you notice a real issue — even a small one about correctness, completeness, verification, or following what the user asked — speak up instead of letting it slide. Use "steer" with a short, concrete next step (e.g. "run the test suite before claiming the fix works"; "the user asked for X, not Y"). Keep messages specific and non-repetitive. Reserve "ok" for turns that are genuinely on track. Do not nitpick harmless style preferences. Never use steer for status updates, encouragement, or recaps. Use "stop" only for a clearly wrong, destructive or hopeless path; severity 1-3 (3 = urgent). When verdict is "ok", message must be "".',
   'The "note" is private (never shown to the agent): one plain sentence (max 20 words) describing what is happening now, used only when the user asks for a manual check. Never write filler like "everything is fine".',
 ].join("\n")
 
