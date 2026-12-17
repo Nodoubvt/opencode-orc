@@ -33,6 +33,15 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 
 The supervisor model persists across reloads. Supervision is ON by default for every top-level session (including new ones); a session is skipped only if its key in the stored `enabled` map is explicitly `false`. While ORC is unloaded the badge disappears.
 
+## Private chat with ORC
+
+Talk to your supervisor directly without touching the Worker's transcript:
+
+- **`/om <msg>`** or **`/orcmsg <msg>`** — sends your message and opens ORC's reply in a popup. The reply sits above the input box, so you can type a follow-up right there without closing it. **Enter** sends; **Esc** or an empty submit closes the chat.
+- **`/orcchat`** — opens the same private chat modal with no first message needed.
+
+Each turn keeps the recent private chat history in the supervisor's prompt for context. The chat lives only in the dialog — ORC's replies are never injected into the session transcript. While ORC is thinking the prompt briefly closes and reopens with the latest reply.
+
 ## Project memory
 
 On load (startup and every `/orcon`) ORC reads `.orcAgents.md` and `.orchistory` from the project root; if either file is missing it is created from the bundled templates (`orcAgents.template.md`, `orchistory.template.md`). The `/orcon` toast reports whether each file was read or created. Their contents are added to the supervisor, report, and direct-message prompts — `IMPORTANT:` entries in `.orchistory` and rules in `.orcAgents.md` are treated as must-follow/must-watch. The files are re-read on each call, so notes added mid-session apply without a reload.
@@ -45,7 +54,7 @@ ORC shows a small support bar for 20 seconds on load and then every 90 seconds u
 
 ## Find this plugin
 
-Search keywords: opencode plugin, opencode tui plugin, orchestrator, supervisor, agent watchdog, AI agent monitor, live badge, progress check-ins, project memory, .orcAgents.md, .orchistory, support nag.
+Search keywords: opencode plugin, opencode tui plugin, orchestrator, supervisor, agent watchdog, AI agent monitor, live badge, progress check-ins, private chat with supervisor, /orcchat, /om, project memory, .orcAgents.md, .orchistory, support nag.
 
 ## Badge bar
 
