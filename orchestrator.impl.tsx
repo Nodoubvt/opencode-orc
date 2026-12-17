@@ -784,18 +784,19 @@ export default function setup(ctx: any) {
       }
     }
 
-    // /orcmsg <msg>: talk to the supervisor directly. The message and the session
-    // transcript go to the supervisor model; the reply is shown in a dialog and is
-    // never injected into the Worker's transcript.
-    const directMessage = async (sessionID: string, text: string) => {
+    type PrivateTurn = { user: string; reply: string }
+
+    // One private round-trip to the supervisor. The message and the session transcript
+    // go to the supervisor model; nothing is injected into the Worker's transcript.
+    const askOrcPrivate = async (sessionID: string, text: string, history: PrivateTurn[]): Promise<string | null> => {
       const model = modelOf()
       if (!model) {
         toast("No supervisor model set — /orcmodel provider/model", "warning")
-        return
+        return null
       }
       if (busy.has(sessionID)) {
         toast("A review is already running — try again in a moment", "warning")
-        return
+        return null
       }
       busy.add(sessionID)
       patch(sessionID, (entry) => {
@@ -805,13 +806,19 @@ export default function setup(ctx: any) {
       })
       try {
         const messages = await messagesOf(sessionID)
-        if (!alive) return
+        if (!alive) return null
         const orc = orcPreamble()
+        const chat = history.length
+          ? `\n\nPRIVATE CHAT HISTORY (newest last; only you and the user see this):\n${history
+              .slice(-8)
+              .map((turn) => `USER: ${clip(turn.user, 600)}\nORC: ${clip(turn.reply, 600)}`)
+              .join("\n")}`
+          : ""
         const raw = await askSupervisor(
           model,
-          `${DIRECT_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}\n\nUSER MESSAGE TO ORCHESTRATOR:\n${clip(text, 2000)}`,
+          `${DIRECT_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}${chat}\n\nUSER MESSAGE TO ORCHESTRATOR:\n${clip(text, 2000)}`,
         )
-        if (!alive) return
+        if (!alive) return null
         const reply = String(raw)
           .replace(/^```[a-z]*\s*/i, "")
           .replace(/\s*```$/, "")
@@ -822,23 +829,64 @@ export default function setup(ctx: any) {
         })
         if (!reply) {
           toast("Orchestrator replied with nothing", "warning")
-          return
+          return null
         }
-        try {
-          await ctx.ui.dialog.alert({ title: `Orchestrator · ${shortName(model, "supervisor")}`, message: reply })
-        } catch {
-          if (!alive) return
-          toast(`[ORC]:  ${clip(reply, 200)}`, "info")
-        }
+        return reply
       } catch (error) {
-        if (!alive) return
+        if (!alive) return null
         patch(sessionID, (entry) => {
           entry.error = clip(String(error), 160)
           entry.state = "watching"
         })
         toast(`Message to orchestrator failed: ${String(error)}`, "error")
+        return null
       } finally {
         busy.delete(sessionID)
+      }
+    }
+
+    // /orcmsg <msg> (alias /om) and /orcchat: private back-and-forth with the supervisor.
+    // ORC's reply is shown above the input in the same modal, so you reply right there.
+    // Esc or an empty submit closes the chat; nothing from this chat enters the transcript.
+    const privateChat = async (sessionID: string, initial?: string) => {
+      if (!modelOf()) {
+        toast("No supervisor model set — /orcmodel provider/model", "warning")
+        return
+      }
+      const history: PrivateTurn[] = []
+      let pending = initial?.trim() ?? ""
+      let lastReply = ""
+      while (alive) {
+        if (!pending) {
+          const description = lastReply
+            ? `${ORC_NOTICE_TAG}  ${clip(lastReply, 600)}`
+            : "Private chat with your supervisor — nothing here enters the session transcript. Enter sends · Esc closes."
+          let answer: string | undefined
+          try {
+            answer = await ctx.ui.dialog.prompt({
+              title: lastReply ? `ORC · ${shortName(modelOf(), "supervisor")}` : "ORC private chat",
+              description,
+              placeholder: lastReply ? "Reply to ORC (empty or Esc ends the chat)" : "Message to ORC (Esc to close)",
+            })
+          } catch (error) {
+            if (!alive) return
+            toast(`ORC chat failed: ${String(error)}`, "error")
+            return
+          }
+          if (!alive) return
+          if (answer === undefined) return
+          const trimmed = answer.trim()
+          if (!trimmed) return
+          pending = trimmed
+        }
+        const userText = pending
+        pending = ""
+        toast("ORC is thinking…", "info")
+        const reply = await askOrcPrivate(sessionID, userText, history)
+        if (!alive) return
+        if (!reply) return
+        history.push({ user: userText, reply })
+        lastReply = reply
       }
     }
 
@@ -872,7 +920,8 @@ export default function setup(ctx: any) {
           "/orcmodel [provider/model] — pick the supervisor model (own login); no argument opens the picker",
           "/orccheck — review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
-          "/orcmsg <msg> — send a message directly to the supervisor and read its reply",
+          "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
+          "/orcchat — private back-and-forth chat modal with the supervisor",
           "/orcstatus — summary of the current state",
           "/regorc — enter your access token",
           "/orchelp — this help",
@@ -942,23 +991,38 @@ export default function setup(ctx: any) {
         },
         {
           id: "orchestrator.msg",
-          title: "Orchestrator: send a message to the supervisor",
+          title: "Orchestrator: send a message to the supervisor (/orcmsg or /om)",
           group: "Orchestrator",
           palette: true,
-          slash: { name: "orcmsg", arguments: true },
+          slash: { name: "orcmsg", aliases: ["om"], arguments: true },
           run: (input?: string) => {
             const sessionID = currentSession()
             if (!sessionID) {
               toast("Open a session first", "warning")
               return
             }
-            const text = (input ?? "").replace(/^\/?orcmsg\s*/i, "").trim()
+            const text = (input ?? "").replace(/^\/(?:orcmsg|om)\s+/i, "").trim()
             if (!text) {
-              toast("Usage: /orcmsg <message>", "warning")
+              toast("Usage: /orcmsg <message> (alias /om) — or /orcchat for back-and-forth", "warning")
               return
             }
             toast("Message sent to orchestrator…", "info")
-            void directMessage(sessionID, text)
+            void privateChat(sessionID, text)
+          },
+        },
+        {
+          id: "orchestrator.chat",
+          title: "Orchestrator: private chat with the supervisor",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcchat" },
+          run: () => {
+            const sessionID = currentSession()
+            if (!sessionID) {
+              toast("Open a session first", "warning")
+              return
+            }
+            void privateChat(sessionID)
           },
         },
         {

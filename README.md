@@ -25,7 +25,8 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orcmodel [provider/model]` — pick the supervisor model; no argument opens the model picker
 - `/orccheck` — review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
-- `/orcmsg <msg>` — send a message directly to the supervisor; its reply opens in a dialog and is never injected into the Worker's transcript
+- `/orcmsg <msg>` (alias `/om`) — send a message directly to the supervisor; its reply opens in a replyable popup so you can keep talking from the same modal (Esc or empty submit closes). Never injected into the Worker's transcript
+- `/orcchat` — open a private back-and-forth chat modal with the supervisor; each reply shows above the input, history is kept for the chat session, and nothing enters the transcript
 - `/orcstatus` — quick summary of the current state
 - `/regorc [token]` — enter your access token (removes the support nag); with no token it opens a prompt
 - `/orchelp` — command list inside OpenCode
