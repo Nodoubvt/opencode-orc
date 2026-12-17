@@ -33,6 +33,8 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 
 The supervisor model persists across reloads. Supervision is ON by default for every top-level session (including new ones); a session is skipped only if its key in the stored `enabled` map is explicitly `false`. While ORC is unloaded the badge disappears.
 
+**Project-scoped:** OpenCode's shared background server broadcasts session events for every project, so each ORC instance only reviews, chimes into, and reads memory for sessions whose location matches its own TUI window's project directory. Sessions belonging to other projects are ignored — run one OpenCode window per project and each gets its own supervisor with its own `.orcAgents.md` / `.orchistory`.
+
 ## Private chat with ORC
 
 Talk to your supervisor directly without touching the Worker's transcript:

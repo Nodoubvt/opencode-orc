@@ -209,13 +209,48 @@ export default function setup(ctx: any) {
     // ORC project memory: read .orcAgents.md and .orchistory from the project root on startup
     // (this runs on auto-load and on every /orcon reload). The supervisor prompt re-reads them
     // on each call so notes added mid-session are honored without a reload.
-    const projectDir = (() => {
+    const initialProjectDir = (() => {
       try {
-        return ctx.location?.directory ?? ctx.data.location.default()?.directory ?? process.cwd()
+        return String(ctx.location?.directory ?? ctx.data.location.default()?.directory ?? process.cwd())
       } catch {
         return process.cwd()
       }
     })()
+    const normalizeDir = (dir: string): string => {
+      let out = String(dir ?? "").trim()
+      try {
+        out = path.resolve(out)
+      } catch {}
+      out = out.replace(/[\\/]+$/, "")
+      return process.platform === "win32" ? out.toLowerCase() : out
+    }
+    // Each ORC instance belongs to the project of its own TUI window. The shared OpenCode
+    // background server broadcasts session events for every project, so this instance must
+    // ignore sessions from other locations and never feed them this project's memory files.
+    const currentProjectDir = (): string => {
+      try {
+        return String(ctx.location?.directory ?? ctx.data.location.default()?.directory ?? initialProjectDir)
+      } catch {
+        return initialProjectDir
+      }
+    }
+    const currentProjectScope = (): string => normalizeDir(currentProjectDir())
+    const sessionProjectScope = (sessionID: string, event?: any): string => {
+      try {
+        const fromEvent = event?.location?.directory ?? event?.data?.location?.directory
+        if (typeof fromEvent === "string" && fromEvent.trim()) return normalizeDir(fromEvent)
+      } catch {}
+      try {
+        const info = ctx.data.session.get(sessionID)
+        const fromInfo = info?.location?.directory
+        if (typeof fromInfo === "string" && fromInfo.trim()) return normalizeDir(fromInfo)
+      } catch {}
+      return ""
+    }
+    const isOwnProjectSession = (sessionID: string, event?: any): boolean => {
+      const scope = sessionProjectScope(sessionID, event)
+      return !!scope && scope === currentProjectScope()
+    }
     const templateText = (file: string, fallback: string): string => {
       try {
         return readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8")
@@ -224,7 +259,7 @@ export default function setup(ctx: any) {
       }
     }
     const readOrcFile = (name: string, templateFile: string, fallback: string) => {
-      const full = path.join(projectDir, name)
+      const full = path.join(currentProjectDir(), name)
       try {
         const text = readFileSync(full, "utf8")
         return { text: text.trim(), status: { state: "read" as const, chars: text.length } }
@@ -540,6 +575,7 @@ export default function setup(ctx: any) {
     const chimeIn = async (sessionID: string) => {
       const model = modelOf()
       if (!model || busy.has(sessionID) || checkinBusy.has(sessionID)) return
+      if (!isOwnProjectSession(sessionID)) return
       checkinBusy.add(sessionID)
       try {
         const messages = await messagesOf(sessionID)
@@ -575,7 +611,7 @@ export default function setup(ctx: any) {
         }
       } catch {}
       for (const id of ids) {
-        if (!isEnabled(id) || !isTopLevel(id)) continue
+        if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
         let running = false
         try {
           running = ctx.data.session.status(id) === "running"
@@ -602,6 +638,7 @@ export default function setup(ctx: any) {
           if (options.force) toast("No supervisor model set — /orcmodel provider/model", "warning")
           return
         }
+        if (!isOwnProjectSession(sessionID)) return
         if (!options.force && !isEnabled(sessionID)) return
         if (!isTopLevel(sessionID) || busy.has(sessionID)) return
         const now = Date.now()
@@ -890,20 +927,19 @@ export default function setup(ctx: any) {
       }
     }
 
+    const onExecutionEvent = (event: any) => {
+      if (event?.data?.reason === "shutdown") return
+      const sessionID = event?.data?.sessionID
+      if (!sessionID) return
+      // The shared server emits execution events for every project; only review sessions
+      // that belong to this TUI window's project.
+      if (!isOwnProjectSession(sessionID, event)) return
+      void review(sessionID)
+    }
     const offs = [
-      ctx.data.on("session.execution.succeeded", (event: any) => {
-        const sessionID = event?.data?.sessionID
-        if (sessionID) void review(sessionID)
-      }),
-      ctx.data.on("session.execution.failed", (event: any) => {
-        const sessionID = event?.data?.sessionID
-        if (sessionID) void review(sessionID)
-      }),
-      ctx.data.on("session.execution.interrupted", (event: any) => {
-        if (event?.data?.reason === "shutdown") return
-        const sessionID = event?.data?.sessionID
-        if (sessionID) void review(sessionID)
-      }),
+      ctx.data.on("session.execution.succeeded", onExecutionEvent),
+      ctx.data.on("session.execution.failed", onExecutionEvent),
+      ctx.data.on("session.execution.interrupted", onExecutionEvent),
     ]
 
     const currentSession = (): string | undefined => {
