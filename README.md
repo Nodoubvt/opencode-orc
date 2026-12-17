@@ -28,7 +28,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orcmsg <msg>` (alias `/om`) — send a message directly to the supervisor; its reply opens in a replyable popup so you can keep talking from the same modal (Esc or empty submit closes). Never injected into the Worker's transcript
 - `/orcchat` — open a private back-and-forth chat modal with the supervisor; each reply shows above the input, history is kept for the chat session, and nothing enters the transcript
 - `/orcstatus` — quick summary of the current state
-- `/regorc [token]` — enter your access token (removes the support nag); with no token it opens a prompt
+- `/regorc [token]` — enter your access token (removes the support nag); pass it inline (`/regorc xxx-xxx-xxx`) or run bare `/regorc` and paste it into the prompt
 - `/orchelp` — command list inside OpenCode
 
 The supervisor model persists across reloads. Supervision is ON by default for every top-level session (including new ones); a session is skipped only if its key in the stored `enabled` map is explicitly `false`. While ORC is unloaded the badge disappears.
@@ -46,7 +46,12 @@ Each turn keeps the recent private chat history in the supervisor's prompt for c
 
 On load (startup and every `/orcon`) ORC reads `.orcAgents.md` and `.orchistory` from the project root; if either file is missing it is created from the bundled templates (`orcAgents.template.md`, `orchistory.template.md`). The `/orcon` toast reports whether each file was read or created. Their contents are added to the supervisor, report, and direct-message prompts — `IMPORTANT:` entries in `.orchistory` and rules in `.orcAgents.md` are treated as must-follow/must-watch. The files are re-read on each call, so notes added mid-session apply without a reload.
 
-Every message ORC writes into the chat starts with `[ORC]:  `. In the TUI these arrive as `◈ Notice` rows (that is how OpenCode renders synthetic messages — without a description line they are filtered out of the transcript entirely, which is why early builds posted to nothing). The model reads the plain `[ORC]:` payload; the visible Notice line is decorated with an orange circle marker and an underlined `ORC` tag (Unicode combining marks) so ORC notices stand out from ordinary notices.
+Every message ORC writes into the chat starts with `[ORC]:  `. In the TUI these arrive as `◈ Notice` rows (that is how OpenCode renders synthetic messages — without a description line they are filtered out of the transcript entirely, which is why early builds posted to nothing). The model reads the plain `[ORC]:` payload; the visible Notice line is decorated with an orange circle marker and an underlined `ORC` tag (Unicode combining marks) so ORC notices stand out from ordinary notices:
+
+```text
+◈ 🟠 [O̲R̲C̲]:  CORRECTION — re-measure the final frame; those shadow numbers mix builds.
+◈ 🟠 [O̲R̲C̲]:  check-in — Still working: running the collision test suite.
+```
 
 ## Support
 
