@@ -944,16 +944,12 @@ export default function setup(ctx: any) {
       const now = Date.now()
       for (const id of candidateSessionIDs()) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
-        if (!isSessionActive(id, now)) {
-          scoreLastAt.delete(id)
-          continue
-        }
+        // Only evaluate while the worker is actually doing something - but NEVER
+        // reset the 15-minute cadence on idle: the next active tick after 15 min
+        // gets the score (otherwise short bursts of work would never accumulate).
+        if (!isSessionActive(id, now)) continue
         const last = scoreLastAt.get(id)
-        if (last === undefined) {
-          scoreLastAt.set(id, now)
-          continue
-        }
-        if (now - last < SCORE_EVERY_MS) continue
+        if (last !== undefined && now - last < SCORE_EVERY_MS) continue
         if (busy.has(id) || checkinBusy.has(id) || scoreBusy.has(id)) continue
         scoreLastAt.set(id, now)
         void evaluateWorker(id)
