@@ -1611,6 +1611,9 @@ export default function setup(ctx: any) {
       const [width, setWidth] = createSignal(40)
       const [hoverRemove, setHoverRemove] = createSignal<string | null>(null)
       const cols = () => Math.max(16, width() - 1)
+      // In a narrow sidebar the full "Completed (N)" toggle wraps mid-label
+      // ("Completed (" / "101)") beside the title, so switch to a short form.
+      const narrowHeader = () => cols() < 38
       // Full task text (never clipped) — wraps naturally across as many lines as needed.
       const textOf = (item: any) => String(item?.text ?? "").replace(/\s+/g, " ").trim()
       const stampOf = (item: any) =>
@@ -1727,7 +1730,7 @@ export default function setup(ctx: any) {
                 onMouseOut={() => setHoverFold(false)}
               >
                 <span style={{ fg: hoverFold() ? WHITE_RGBA : OK_RGBA, bold: true }}>
-                  {`  ${showDone() ? "▾" : "▸"} Completed (${doneCount()})`}
+                  {`  ${showDone() ? "▾" : "▸"} ${narrowHeader() ? `${doneCount()} done` : `Completed (${doneCount()})`}`}
                 </span>
               </text>
             ) : null}
@@ -1755,7 +1758,7 @@ export default function setup(ctx: any) {
                       <text flexGrow={1}>
                         <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
                         <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${text}`}</span>
-                        <span style={{ fg: DIM_RGBA }}>{` · ${stampOf(item)}`}</span>
+                        <span style={{ fg: DIM_RGBA }}>{`\u00a0·\u00a0${stampOf(item).replace(" ", "\u00a0")}`}</span>
                       </text>
                       <text
                         onMouseDown={(ev: any) => {
