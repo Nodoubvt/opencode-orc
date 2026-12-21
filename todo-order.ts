@@ -40,6 +40,26 @@ export function activeTodoIndex<T extends TodoLike>(visible: T[]): number {
   return index >= 0 ? index : 0
 }
 
+/**
+ * Cadence decision for the periodic worker evaluation (score 1-100).
+ * - idle (active=false): never evaluate, and NEVER forget/reset `last`
+ * - active with no prior evaluation (last === undefined): evaluate immediately
+ * - active once >= intervalMs (wall-clock) since the last evaluation: evaluate
+ * - active before the interval has elapsed: wait
+ */
+export function scoreCadence(input: {
+  last: number | undefined
+  now: number
+  active: boolean
+  intervalMs: number
+}): { evaluate: boolean; last: number | undefined } {
+  if (!input.active) return { evaluate: false, last: input.last }
+  if (input.last !== undefined && input.now - input.last < input.intervalMs) {
+    return { evaluate: false, last: input.last }
+  }
+  return { evaluate: true, last: input.now }
+}
+
 const TODO_STOP_WORDS = new Set([
   "the", "a", "an", "to", "for", "of", "and", "or", "in", "on", "with", "at", "by",
   "is", "be", "it", "this", "that", "as", "vs", "versus", "from",

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { activeTodoIndex, doneTodos, isDuplicateTodoText, openTodos, todoWords, visibleTodos } from "./todo-order"
+import { activeTodoIndex, doneTodos, isDuplicateTodoText, openTodos, scoreCadence, todoWords, visibleTodos } from "./todo-order"
 
 const items = [
   { id: "a", text: "A open", done: false, createdAt: 1 },
@@ -64,4 +64,36 @@ test("different tasks are not treated as duplicates", () => {
   expect(isDuplicateTodoText("Step 1 — orientation and repo check", "Step 2 — read the failing test output")).toBe(false)
   expect(isDuplicateTodoText("Stretch Clerk panel up to top of script frame", "Clerk rich messages: emoji + graphical glyph fonts render in panel")).toBe(false)
   expect(isDuplicateTodoText("", "anything")).toBe(false)
+})
+
+test("score cadence: first active tick evaluates immediately (does not wait 15 min)", () => {
+  const first = scoreCadence({ last: undefined, now: 1_000_000, active: true, intervalMs: 900_000 })
+  expect(first.evaluate).toBe(true)
+  expect(first.last).toBe(1_000_000)
+})
+
+test("score cadence: after the first score it waits 15 min wall-clock, then evaluates on the next active tick", () => {
+  const last = 1_000_000
+  const early = scoreCadence({ last, now: last + 899_999, active: true, intervalMs: 900_000 })
+  expect(early.evaluate).toBe(false)
+  expect(early.last).toBe(last)
+  const due = scoreCadence({ last, now: last + 900_000, active: true, intervalMs: 900_000 })
+  expect(due.evaluate).toBe(true)
+  expect(due.last).toBe(last + 900_000)
+})
+
+test("score cadence: idle never evaluates and never resets the cadence; next active tick after 15 min evaluates", () => {
+  const never = scoreCadence({ last: undefined, now: 1_000_000, active: false, intervalMs: 900_000 })
+  expect(never.evaluate).toBe(false)
+  expect(never.last).toBeUndefined()
+
+  const last = 1_000_000
+  // 20 minutes idle: no evaluation, and `last` stays untouched (not reset to now)
+  const idle = scoreCadence({ last, now: last + 20 * 60_000, active: false, intervalMs: 900_000 })
+  expect(idle.evaluate).toBe(false)
+  expect(idle.last).toBe(last)
+  // first active tick after idle: 20 min >= 15 min wall-clock since last score -> evaluates
+  const resume = scoreCadence({ last: idle.last, now: last + 20 * 60_000, active: true, intervalMs: 900_000 })
+  expect(resume.evaluate).toBe(true)
+  expect(resume.last).toBe(last + 20 * 60_000)
 })

@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { OrcTodos } from "./rpc"
-import { activeTodoIndex, doneTodos, openTodos, visibleTodos } from "./todo-order"
+import { activeTodoIndex, doneTodos, openTodos, scoreCadence, visibleTodos } from "./todo-order"
 
 // Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
 
@@ -944,14 +944,13 @@ export default function setup(ctx: any) {
       const now = Date.now()
       for (const id of candidateSessionIDs()) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
-        // Only evaluate while the worker is actually doing something - but NEVER
-        // reset the 15-minute cadence on idle: the next active tick after 15 min
-        // gets the score (otherwise short bursts of work would never accumulate).
-        if (!isSessionActive(id, now)) continue
-        const last = scoreLastAt.get(id)
-        if (last !== undefined && now - last < SCORE_EVERY_MS) continue
+        // scoreCadence: first active tick scores immediately; after that it waits
+        // 15 min wall-clock. Idle ticks never evaluate and never reset the timer.
+        const active = isSessionActive(id, now)
+        const decision = scoreCadence({ last: scoreLastAt.get(id), now, active, intervalMs: SCORE_EVERY_MS })
+        if (!decision.evaluate) continue
         if (busy.has(id) || checkinBusy.has(id) || scoreBusy.has(id)) continue
-        scoreLastAt.set(id, now)
+        scoreLastAt.set(id, decision.last ?? now)
         void evaluateWorker(id)
       }
     }
