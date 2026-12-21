@@ -25,6 +25,10 @@ type LiveEntry = {
   capLeft: number
   capped: boolean
   error: string
+  // Periodic worker evaluation (1-100, every 15 min of active work)
+  score: number
+  scoreAt: number
+  scoreNote: string
 }
 
 const MIN_STEER_MS = 15_000
@@ -67,6 +71,9 @@ const emptyEntry = (): LiveEntry => ({
   capLeft: CAP_MAX,
   capped: false,
   error: "",
+  score: 0,
+  scoreAt: 0,
+  scoreNote: "",
 })
 
 function clip(value: unknown, max: number): string {
@@ -244,6 +251,25 @@ const CHECKIN_TICK_MS = 15_000
 // Grace window for activity detection: bridges brief "not running" flickers
 // between tool calls during a live turn, then goes quiet when genuinely idle.
 const IDLE_GRACE_MS = 90_000
+
+// Worker evaluation: ORC scores the worker 1-100 every 15 minutes of active work.
+const SCORE_EVERY_MS = 15 * 60 * 1000
+const SCORE_RULES = [
+  "You are the Orchestrator evaluating the worker AI's performance in this OpenCode session. Judge only from the transcript and CURRENT ORC TODO LIST below; never invent work.",
+  "Give the worker a score from 1 to 100: 50 = acceptable, 70-89 = solid work, 90-100 = excellent; 30-49 = sloppy; under 30 = poor/failing (loops, ignored errors, false claims, untracked work, ignoring the user). Consider verification of claims, following instructions, real progress, TODO discipline, loop avoidance and clarity.",
+  "Reply with ONLY a JSON object, no markdown, no prose:",
+  '{"score": 1-100, "summary": "one short sentence (max 20 words) explaining the score"}',
+].join("\n")
+
+const EVAL_REPORT_RULES = [
+  "You are the Orchestrator writing a detailed performance evaluation of the worker AI for the user. Base it only on the transcript and CURRENT ORC TODO LIST below; never invent work.",
+  "Line 1 must be exactly: SCORE: <number>/100  (same scale: 50 acceptable, 70-89 solid, 90-100 excellent, 30-49 sloppy, under 30 poor).",
+  "Then exactly these plain-text sections:",
+  "WHY: 2-4 short bullets citing concrete things the worker did that justify the score.",
+  "PRAISE: what the worker did well — be specific; write 'none yet' if nothing stands out.",
+  "DISCOURSE: constructive critique — what to improve or watch next, concrete and actionable.",
+  "Plain text only, no JSON, no markdown fences, max 220 words.",
+].join("\n")
 
 export default function setup(ctx: any) {
     let alive = true
@@ -549,6 +575,9 @@ export default function setup(ctx: any) {
     const checkinState = new Map<string, { lastCheckin: number }>()
     const checkinBusy = new Set<string>()
     const lastActiveAt = new Map<string, number>()
+    // Periodic worker evaluation (score 1-100 every 15 min of active work)
+    const scoreLastAt = new Map<string, number>()
+    const scoreBusy = new Set<string>()
 
     // /orcflush: reset every piece of ORC runtime memory (review dedupe, steer caps,
     // check-in timers, live badge counters). With "all", also reset the project memory
@@ -562,6 +591,8 @@ export default function setup(ctx: any) {
       checkinState.clear()
       checkinBusy.clear()
       lastActiveAt.clear()
+      scoreLastAt.clear()
+      scoreBusy.clear()
       updateLive((draft: any) => {
         draft.bySession = {}
         draft.reviews = 0
@@ -803,13 +834,9 @@ export default function setup(ctx: any) {
       }
     }
 
-    const nudgeTick = () => {
-      if (!alive || !modelOf()) return
-      const now = Date.now()
-      // Compromise: nudge ORC every 3 minutes ONLY while the session is actively
-      // working; stay silent when it is idle. A 90s grace window bridges brief
-      // "not running" flickers between tool calls/turns so the timer is never
-      // starved (the old bug), while genuine idle resets the cadence and goes quiet.
+    // Sessions to consider for periodic work in this window: the one open in the
+    // TUI plus any session the host reports as running.
+    const candidateSessionIDs = (): Set<string> => {
       const ids = new Set<string>()
       try {
         const current = currentSession()
@@ -823,27 +850,38 @@ export default function setup(ctx: any) {
           } catch {}
         }
       } catch {}
-      for (const id of ids) {
+      return ids
+    }
+
+    // Activity = running status OR a message in the last 90s OR seen active
+    // within the last 90s (bridges brief "not running" flickers between tool calls).
+    const isSessionActive = (id: string, now: number): boolean => {
+      let running = false
+      try {
+        running = ctx.data.session.status(id) === "running"
+      } catch {}
+      let latestMsgAt = 0
+      try {
+        for (const message of ctx.data.session.message.list(id) ?? []) {
+          const created = Number(message?.time?.created ?? 0) || 0
+          const completed = Number(message?.time?.completed ?? 0) || 0
+          const t = Math.max(created, completed)
+          if (t > latestMsgAt) latestMsgAt = t
+        }
+      } catch {}
+      const recentlyMessaged = latestMsgAt > 0 && now - latestMsgAt < IDLE_GRACE_MS
+      if (running || recentlyMessaged) lastActiveAt.set(id, now)
+      return running || recentlyMessaged || now - (lastActiveAt.get(id) ?? 0) < IDLE_GRACE_MS
+    }
+
+    const nudgeTick = () => {
+      if (!alive || !modelOf()) return
+      const now = Date.now()
+      // Compromise: nudge ORC every 3 minutes ONLY while the session is actively
+      // working; stay silent when it is idle.
+      for (const id of candidateSessionIDs()) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
-        let running = false
-        try {
-          running = ctx.data.session.status(id) === "running"
-        } catch {}
-        let latestMsgAt = 0
-        try {
-          for (const message of ctx.data.session.message.list(id) ?? []) {
-            const created = Number(message?.time?.created ?? 0) || 0
-            const completed = Number(message?.time?.completed ?? 0) || 0
-            const t = Math.max(created, completed)
-            if (t > latestMsgAt) latestMsgAt = t
-          }
-        } catch {}
-        const recentlyMessaged = latestMsgAt > 0 && now - latestMsgAt < IDLE_GRACE_MS
-        if (running || recentlyMessaged) lastActiveAt.set(id, now)
-        const active = running || recentlyMessaged || now - (lastActiveAt.get(id) ?? 0) < IDLE_GRACE_MS
-        if (!active) {
-          // Genuinely idle: drop the cadence so the next work burst starts fresh
-          // and no check-ins fire while nothing is happening.
+        if (!isSessionActive(id, now)) {
           checkinState.delete(id)
           continue
         }
@@ -858,6 +896,67 @@ export default function setup(ctx: any) {
         if (busy.has(id) || checkinBusy.has(id)) continue
         state.lastCheckin = now
         void chimeIn(id)
+      }
+    }
+
+    // ORC evaluates the worker: score 1-100 + one-line summary, every 15 minutes
+    // of active work. Stored on the live badge entry (score/scoreAt/scoreNote).
+    const evaluateWorker = async (sessionID: string) => {
+      const model = modelOf()
+      if (!model || busy.has(sessionID) || checkinBusy.has(sessionID) || scoreBusy.has(sessionID)) return
+      if (!isOwnProjectSession(sessionID)) return
+      scoreBusy.add(sessionID)
+      try {
+        const messages = await messagesOf(sessionID)
+        if (!alive) return
+        const orc = orcPreamble()
+        const todos = await todoBlock(sessionID)
+        if (!alive) return
+        const raw = await askSupervisor(
+          model,
+          `${SCORE_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`,
+        )
+        if (!alive) return
+        const parsed = firstJson(raw) as any
+        const scoreRaw = Number(parsed?.score ?? parsed?.rating ?? parsed?.value)
+        if (!Number.isFinite(scoreRaw)) return
+        const score = Math.max(1, Math.min(100, Math.round(scoreRaw)))
+        const summary =
+          typeof parsed?.summary === "string"
+            ? parsed.summary.trim()
+            : typeof parsed?.note === "string"
+              ? parsed.note.trim()
+              : ""
+        patch(sessionID, (entry) => {
+          entry.score = score
+          entry.scoreAt = Date.now()
+          entry.scoreNote = clip(summary, 160)
+        })
+      } catch (error) {
+        if (alive) console.warn("[orchestrator] worker evaluation failed:", error)
+      } finally {
+        scoreBusy.delete(sessionID)
+      }
+    }
+
+    const scoreTick = () => {
+      if (!alive || !modelOf()) return
+      const now = Date.now()
+      for (const id of candidateSessionIDs()) {
+        if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
+        if (!isSessionActive(id, now)) {
+          scoreLastAt.delete(id)
+          continue
+        }
+        const last = scoreLastAt.get(id)
+        if (last === undefined) {
+          scoreLastAt.set(id, now)
+          continue
+        }
+        if (now - last < SCORE_EVERY_MS) continue
+        if (busy.has(id) || checkinBusy.has(id) || scoreBusy.has(id)) continue
+        scoreLastAt.set(id, now)
+        void evaluateWorker(id)
       }
     }
 
@@ -1166,6 +1265,104 @@ export default function setup(ctx: any) {
       }
     }
 
+    // Private pane for /orcevalreport: shows the full evaluation above the input;
+    // any reply continues as a normal private chat with the supervisor.
+    const openEvalReportChat = async (sessionID: string, report: string) => {
+      const history: PrivateTurn[] = []
+      let lastReply = report
+      while (alive) {
+        let answer: string | undefined
+        try {
+          answer = await ctx.ui.dialog.prompt({
+            title: `ORC · eval report · ${shortName(modelOf(), "supervisor")}`,
+            description: clip(lastReply, 1500),
+            placeholder: "Reply to ORC (empty or Esc ends the chat)",
+          })
+        } catch (error) {
+          if (!alive) return
+          toast(`ORC eval chat failed: ${String(error)}`, "error")
+          return
+        }
+        if (!alive) return
+        if (answer === undefined) return
+        const trimmed = answer.trim()
+        if (!trimmed) return
+        toast("ORC is thinking…", "info")
+        const reply = await askOrcPrivate(sessionID, trimmed, history)
+        if (!alive) return
+        if (!reply) return
+        history.push({ user: trimmed, reply })
+        lastReply = reply
+      }
+    }
+
+    // /orcevalreport: detailed evaluation of the worker (score + why + praise + discourse)
+    // posted to the chat as an ORC notice AND opened in the private replyable pane.
+    const evalReport = async (sessionID: string) => {
+      const model = modelOf()
+      if (!model) {
+        toast("No supervisor model set — /orcmodel provider/model", "warning")
+        return
+      }
+      if (busy.has(sessionID)) {
+        toast("A review is already running — try again in a moment", "warning")
+        return
+      }
+      busy.add(sessionID)
+      patch(sessionID, (entry) => {
+        entry.state = "reviewing"
+        entry.since = Date.now()
+        entry.error = ""
+      })
+      try {
+        const messages = await messagesOf(sessionID)
+        if (!alive) return
+        const orc = orcPreamble()
+        const todos = await todoBlock(sessionID)
+        if (!alive) return
+        const raw = await askSupervisor(
+          model,
+          `${EVAL_REPORT_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`,
+        )
+        if (!alive) return
+        const report = String(raw)
+          .replace(/^```[a-z]*\s*/i, "")
+          .replace(/\s*```$/, "")
+          .trim()
+        if (!report) throw new Error("empty eval report")
+        const scoreMatch = report.match(/SCORE:\s*(\d{1,3})\s*\/\s*100/i) || report.match(/\b(\d{1,3})\s*\/\s*100\b/)
+        if (scoreMatch) {
+          const score = Math.max(1, Math.min(100, parseInt(scoreMatch[1], 10)))
+          const whyLine = report.match(/WHY:\s*([^\n]+)/i)?.[1] ?? ""
+          patch(sessionID, (entry) => {
+            entry.score = score
+            entry.scoreAt = Date.now()
+            entry.scoreNote = clip(whyLine || report.split("\n").find((line) => line.trim() && !/^SCORE:/i.test(line)) || "", 160)
+          })
+          scoreLastAt.set(sessionID, Date.now())
+        }
+        patch(sessionID, (entry) => {
+          entry.state = "watching"
+          entry.reviewedAt = Date.now()
+        })
+        // 1) chat channel: ORC notice (worker sees the full payload, user the notice line)
+        const headline = scoreMatch ? `SCORE ${scoreMatch[1]}/100` : "eval report"
+        await note(sessionID, `eval report — ${headline}\n${report}`)
+        if (!alive) return
+        // 2) private message pane: full report above a reply input; replies stay private
+        void openEvalReportChat(sessionID, report)
+      } catch (error) {
+        if (!alive) return
+        patch(sessionID, (entry) => {
+          entry.error = clip(String(error), 160)
+          entry.state = "watching"
+        })
+        toast(`Eval report failed: ${String(error)}`, "error")
+      } finally {
+        busy.delete(sessionID)
+      }
+    }
+
     const onExecutionEvent = (event: any) => {
       if (event?.data?.reason === "shutdown") return
       const sessionID = event?.data?.sessionID
@@ -1196,6 +1393,7 @@ export default function setup(ctx: any) {
           "/orcflush [all] - flush ORC memory (review history, steer caps, check-in timers, live counters; 'all' also resets .orcAgents.md and .orchistory to templates)",
           "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
+          "/orcevalreport — detailed worker evaluation (score 1-100, why, praise, discourse) posted to chat and opened in the private ORC pane",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
           "/orcstatus — summary of the current state",
@@ -1207,6 +1405,7 @@ export default function setup(ctx: any) {
           "ORC is the ONLY one in charge of TODOs. The main AI must route todo requests through orcaddtodo / orccheckofftodo, never the built-in todowrite.",
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
+          "ORC scores the worker 1-100 every 15 minutes of active work; the score is shown as a '★ score N/100' line on the ORC badge bar.",
         ].join("\n"),
       })
 
@@ -1284,6 +1483,26 @@ export default function setup(ctx: any) {
             }
             toast("Orchestrator is writing a report…", "info")
             void report(sessionID)
+          },
+        },
+        {
+          id: "orchestrator.evalreport",
+          title: "Orchestrator: evaluation report now (score, why, praise, discourse)",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcevalreport" },
+          run: () => {
+            const sessionID = currentSession()
+            if (!sessionID) {
+              toast("Open a session first", "warning")
+              return
+            }
+            if (!modelOf()) {
+              toast("No supervisor model set — /orcmodel provider/model", "warning")
+              return
+            }
+            toast("Orchestrator is evaluating the worker…", "info")
+            void evalReport(sessionID)
           },
         },
         {
@@ -1385,7 +1604,7 @@ export default function setup(ctx: any) {
             const sessionID = currentSession()
             const entry = sessionID ? ((live.bySession[sessionID] ?? emptyEntry()) as LiveEntry) : emptyEntry()
             toast(
-              `ORC ${sessionID && isEnabled(sessionID) ? "ON" : "OFF"} · ${shortName(modelOf(), "no model")} · rev ${entry.reviews} · steer ${entry.interventions} · last ${entry.verdict ?? "none"}`,
+              `ORC ${sessionID && isEnabled(sessionID) ? "ON" : "OFF"} · ${shortName(modelOf(), "no model")} · rev ${entry.reviews} · steer ${entry.interventions} · last ${entry.verdict ?? "none"}${entry.score > 0 ? ` · score ${entry.score}/100` : ""}`,
               "info",
             )
           },
@@ -1511,6 +1730,13 @@ export default function setup(ctx: any) {
         if (verdict === "stop") return STOP_RGBA
         return DIM_RGBA
       }
+      // Worker evaluation score colour: green >= 80, amber >= 60, red below.
+      const scoreColor = () => {
+        const score = entry().score
+        if (score >= 80) return OK_RGBA
+        if (score >= 60) return HILITE_RGBA
+        return STOP_RGBA
+      }
       const nagCountdown = () => {
         // Subscribe to both signals: `now` re-runs this every second, and
         // `nextPulseAt` re-runs it immediately when a pulse reschedules the nag.
@@ -1557,6 +1783,14 @@ export default function setup(ctx: any) {
               <span style={{ fg: verdictColor() }}>{`${verdictGlyph()} ${age(entry().verdictAt)}`}</span>
               <span style={{ fg: ORC_RGBA }}>
                 {` · ${entry().capLeft}/${CAP_MAX} cap${entry().capped ? " (capped)" : ""} · $${cost().toFixed(2)} · ${compact(tokens())} tok · main ${mainStatus()}`}
+              </span>
+            </text>
+          ) : null}
+          {on() && topLevel() && entry().score > 0 ? (
+            <text>
+              <span style={{ fg: scoreColor(), bold: true }}>{`  ★ score ${entry().score}/100`}</span>
+              <span style={{ fg: DIM_RGBA }}>
+                {` · ${age(entry().scoreAt)}${entry().scoreNote ? ` · ${clip(entry().scoreNote, 90)}` : ""}`}
               </span>
             </text>
           ) : null}
@@ -1813,10 +2047,12 @@ export default function setup(ctx: any) {
     void syncModels()
 
     const checkinTimer = setInterval(() => nudgeTick(), CHECKIN_TICK_MS)
+    const scoreTimer = setInterval(() => scoreTick(), CHECKIN_TICK_MS)
 
     const cleanup = () => {
       alive = false
       clearInterval(checkinTimer)
+      clearInterval(scoreTimer)
       clearInterval(pulseTimer)
       clearInterval(todoRefreshTimer)
       if (typeof todoUnsub === "function") {

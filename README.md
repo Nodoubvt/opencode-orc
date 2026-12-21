@@ -26,6 +26,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orcflush [all]` - flush ORC memory: clears review history, steer caps + dedupe, check-in timers and live badge counters. Add `all` to also reset the project memory files `.orcAgents.md` and `.orchistory` back to their bundled templates. Stored config (model, per-session `enabled` map, license) is kept.
 - `/orccheck` - review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
+- `/orcevalreport` — detailed worker evaluation: SCORE n/100 plus WHY (evidence), PRAISE and DISCOURSE (constructive critique); posted to the chat as an ORC notice **and** opened in the private replyable ORC pane (replies there stay private)
 - `/orcmsg <msg>` (alias `/om`) — send a message directly to the supervisor; its reply opens in a replyable popup so you can keep talking from the same modal (Esc or empty submit closes). Never injected into the Worker's transcript
 - `/orcchat` — open a private back-and-forth chat modal with the supervisor; each reply shows above the input, history is kept for the chat session, and nothing enters the transcript
 - `/orcstatus` — quick summary of the current state
@@ -108,6 +109,7 @@ The supervisor is just another OpenCode model: it uses the provider's own OpenCo
 - Interventions are capped: at least 15s apart, at most 4 per 10 minutes, and reviews pause for 15s after an intervention. A supervisor note can therefore never loop.
 - Fail-open by design: a supervisor error, timeout or bad JSON is logged and treated as `ok`. It can never block or wedge your session.
 - Periodic check-ins are built into the plugin (not dependent on `.orcAgents.md`): a watchdog checks every 15s and, **while the session is actively working**, nudges the supervisor model every 3 minutes for the session open in this window (plus any session currently running) and posts its 1–2 line check-in as `[ORC]:  check-in — …`. Activity = `running` status or a message within the last 90s (grace window so status flicker between tool calls can't starve the timer); when the session is genuinely idle the cadence resets and **no check-ins fire**. Cleared on `/orcoff`.
+- **Worker evaluation score (1–100, every 15 min of active work):** same activity detection as check-ins. ORC rates the worker (50 acceptable, 70–89 solid, 90–100 excellent, 30–49 sloppy, <30 poor) with a one-sentence reason and shows it on the badge bar as one line: `★ score N/100 · 2m ago · <reason>` (green ≥ 80, amber ≥ 60, red below). `SCORE_EVERY_MS` in `orchestrator.impl.tsx`; `/orcevalreport` produces the full narrative report and refreshes the score.
 
 ## Cost
 
