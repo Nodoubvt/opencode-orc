@@ -62,25 +62,27 @@ function cleanItem(raw: any, fallbackSession: string): OrcTodoItem | undefined {
   return item
 }
 
+function parseState(saved: any, fallback: OrcTodoState): OrcTodoState {
+  if (!saved || typeof saved !== "object") return fallback
+  const raw = saved as any
+  const bySession: Record<string, OrcTodoItem[]> = {}
+  if (raw.bySession && typeof raw.bySession === "object") {
+    for (const [sessionID, arr] of Object.entries(raw.bySession)) {
+      if (!Array.isArray(arr)) continue
+      const items = arr.map((item: any) => cleanItem(item, sessionID)).filter(Boolean) as OrcTodoItem[]
+      if (items.length) bySession[sessionID] = items
+    }
+  }
+  // Legacy shared `items` are intentionally dropped: each session now owns its list.
+  return { enabled: raw.enabled !== false, bySession }
+}
+
 export default Plugin.define({
   id: "orchestrator.server",
   async setup(ctx: any) {
     let state: OrcTodoState = { enabled: true, bySession: {} }
     try {
-      const saved = await ctx.storage.get(STATE_KEY)
-      if (saved && typeof saved === "object") {
-        const raw = saved as any
-        const bySession: Record<string, OrcTodoItem[]> = {}
-        if (raw.bySession && typeof raw.bySession === "object") {
-          for (const [sessionID, arr] of Object.entries(raw.bySession)) {
-            if (!Array.isArray(arr)) continue
-            const items = arr.map((item: any) => cleanItem(item, sessionID)).filter(Boolean) as OrcTodoItem[]
-            if (items.length) bySession[sessionID] = items
-          }
-        }
-        // Legacy shared `items` are intentionally dropped: each session now owns its list.
-        state = { enabled: raw.enabled !== false, bySession }
-      }
+      state = parseState(await ctx.storage.get(STATE_KEY), state)
     } catch {}
 
     let rpcRegistration: any
@@ -96,6 +98,16 @@ export default Plugin.define({
       } catch {}
     }
 
+    // Re-read durable state before every read/mutation. Each TUI window/location
+    // runs its own plugin instance, so an in-memory copy can go stale and
+    // overwrite newer changes from another window (last-writer-wins clobbering).
+    const syncFromStorage = async (): Promise<void> => {
+      try {
+        const saved = await ctx.storage.get(STATE_KEY)
+        if (saved && typeof saved === "object") state = parseState(saved, state)
+      } catch {}
+    }
+
     const itemsFor = (sessionID: string): OrcTodoItem[] => (state.bySession[sessionID] ??= [])
 
     const addTodo = async (sessionID: string, text: unknown): Promise<OrcTodoItem> => {
@@ -103,6 +115,7 @@ export default Plugin.define({
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, MAX_TEXT)
+      await syncFromStorage()
       const items = itemsFor(sessionID)
       // Reject exact AND near-duplicate wording of an open item (paraphrases).
       const existing = items.find((item) => !item.done && isDuplicateTodoText(item.text, clean))
@@ -121,6 +134,7 @@ export default Plugin.define({
       const id = typeof input?.id === "string" ? input.id.trim() : ""
       const text = typeof input?.text === "string" ? input.text.trim().toLowerCase() : ""
       if (!id && !text) return { ok: false }
+      await syncFromStorage()
       const items = itemsFor(sessionID)
       const item =
         items.find(
@@ -136,6 +150,7 @@ export default Plugin.define({
 
     // User override: the red [x] in the sidebar removes a task outright.
     const removeTodo = async (sessionID: string, id: string): Promise<boolean> => {
+      await syncFromStorage()
       const items = state.bySession[sessionID]
       if (!items || !id) return false
       const index = items.findIndex((item) => item.id === id)
@@ -159,6 +174,7 @@ export default Plugin.define({
         },
         options: { codemode: true },
         execute: async (input: any, context: any) => {
+          await syncFromStorage()
           if (!state.enabled) return { content: "ORC todo mode is off. Use /orctodoon or the built-in todowrite tool." }
           const sessionID = String(context?.sessionID ?? "")
           if (!sessionID) return { content: "No session context: cannot add an ORC todo." }
@@ -191,6 +207,7 @@ export default Plugin.define({
         },
         options: { codemode: true },
         execute: async (input: any, context: any) => {
+          await syncFromStorage()
           if (!state.enabled) return { content: "ORC todo mode is off. Use /orctodoon or the built-in todowrite tool." }
           const sessionID = String(context?.sessionID ?? "")
           if (!sessionID) return { content: "No session context: cannot check off an ORC todo." }
@@ -231,6 +248,7 @@ export default Plugin.define({
         },
         options: { codemode: true },
         execute: async (input: any, context: any) => {
+          await syncFromStorage()
           if (!state.enabled) return { content: "ORC todo mode is off. Use /orctodoon or the built-in todowrite tool." }
           const sessionID = String(context?.sessionID ?? "")
           if (!sessionID) return { content: "No session context: cannot read the ORC todo list." }
@@ -317,6 +335,7 @@ export default Plugin.define({
     }
 
     const setEnabled = async (enabled: boolean) => {
+      await syncFromStorage()
       state.enabled = enabled !== false
       await persist()
       await applyBuiltinToggle(state.enabled)
@@ -344,11 +363,17 @@ export default Plugin.define({
     })
 
     rpcRegistration = await ctx.rpc.register(OrcTodos, {
-      list: async (input: any) => ({ items: itemsFor(String(input?.sessionID ?? "")).map((item) => ({ ...item })) }),
+      list: async (input: any) => {
+        await syncFromStorage()
+        return { items: itemsFor(String(input?.sessionID ?? "")).map((item) => ({ ...item })) }
+      },
       add: async (input: any) => ({ item: await addTodo(String(input?.sessionID ?? ""), input?.text) }),
       checkOff: async (input: any) => checkOff(String(input?.sessionID ?? ""), { id: input?.id, text: input?.text }),
       remove: async (input: any) => ({ removed: await removeTodo(String(input?.sessionID ?? ""), String(input?.id ?? "")) }),
-      enabled: async () => ({ enabled: state.enabled }),
+      enabled: async () => {
+        await syncFromStorage()
+        return { enabled: state.enabled }
+      },
       setEnabled: async (input: any) => setEnabled(input?.enabled === true),
     })
 
