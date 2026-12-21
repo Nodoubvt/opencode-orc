@@ -66,6 +66,8 @@ TUI source edits take effect with `/orcon`. Adding or changing the server part (
 
 On load (startup and every `/orcon`) ORC reads `.orcAgents.md` and `.orchistory` from the project root; if either file is missing it is created from the bundled templates (`orcAgents.template.md`, `orchistory.template.md`). The `/orcon` toast reports whether each file was read or created. Their contents are added to the supervisor, report, and direct-message prompts — `IMPORTANT:` entries in `.orchistory` and rules in `.orcAgents.md` are treated as must-follow/must-watch. The files are re-read on each call, so notes added mid-session apply without a reload.
 
+The ORC agent rules are ALSO hard-coded in the plugin (`ORC_STARTUP_RULES` in `orchestrator.impl.tsx`) and prepended to every supervisor prompt, so ORC always receives them even without the files: TODO ownership/accuracy/discipline, resume nudge, persistent memory + `.orchistory` note rules, periodic check-ins, scope, and the mandatory project Agent Rules **Feature log** (`features.md`).
+
 Every message ORC writes into the chat starts with `[ORC]:  `. In the TUI these arrive as `◈ Notice` rows (that is how OpenCode renders synthetic messages — without a description line they are filtered out of the transcript entirely, which is why early builds posted to nothing). The model reads the plain `[ORC]:` payload; the visible Notice line is decorated with an orange circle marker and an underlined `ORC` tag (Unicode combining marks) so ORC notices stand out from ordinary notices:
 
 ```text

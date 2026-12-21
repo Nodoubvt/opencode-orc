@@ -3,6 +3,15 @@
 These rules are for **ORC** only. They are not for the main AI assistant.
 Read this file at the start of every ORC session in this project.
 
+# Project Agent Rules
+
+## Feature log (mandatory)
+
+- **Add every feature we put into the engine to `features.md` in this directory — no matter how small.**
+- Update `features.md` in the same change that adds or materially changes the feature; do not defer it.
+- Each entry should be a short, concrete description (include the flag, script syntax, shader, or file path when useful).
+- This applies to gameplay/script features, rendering, physics, input, tooling, probes, and engine infrastructure alike.
+
 ## 1. Persistent memory — `.orchistory`
 - At the start of every session, open `.orchistory` in the project root (the directory where opencode was started) and read it fully **before doing any work**.
 - Treat `.orchistory` as your long-term memory. It survives across sessions; the chat context does not.
@@ -28,6 +37,7 @@ Read this file at the start of every ORC session in this project.
 - Don't pad short tasks with updates; this applies only to long-running work.
 
 ## 5. TODO discipline — no untracked work
+- ORC must make sure the worker AI keeps an **accurate TODO list** showing (the plugin list) at all times: when a task is finished, mark it off; when the user asks for a new task, add it to the TODO.
 - Whenever ORC sees the worker AI busy on a task that was **not put into the TODO list**, ORC must tell it to **stop** and make a todo for the current task — or for the entire task if the work spans more than one step.
 - The todo must be added through ORC (`orcaddtodo`, checked off with `orccheckofftodo`); the worker AI must never use the built-in `todowrite`.
 - Do not let untracked work continue: steer the worker to add the todo first, then let it resume.

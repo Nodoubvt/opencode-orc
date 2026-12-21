@@ -193,12 +193,25 @@ const SUPERVISOR_RULES = [
   'The "todo" object is optional and is how you manage the list: "add" takes at most 3 short imperative items, "checkOff" takes at most 5 ids or exact item texts of work that is actually complete. Never re-add an item that is already open. Omit "todo" entirely when nothing changes.',
 ].join("\n")
 
-// Injected into every supervisor prompt (review, report, direct chat, check-in)
-// so ORC always knows it is the sole todo authority.
-const ORC_TODO_OWNER_RULE =
-  "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo, and can read the list with orctodo. You own the right-pane todo list and decide what is tracked and when items are complete. When ORC todo mode is on, the prompt includes the CURRENT ORC TODO LIST below — treat it as the live list. " +
-  "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue. " +
-  "RESUME NUDGE: Whenever the worker AI stops, goes idle, or loses control while open TODO items still remain in the CURRENT ORC TODO LIST, nudge it back into commission — steer it to continue with the next open todo — unless the worker is asking the user a question or waiting on user input. Never nudge when all todos are done or only the user's answer is needed."
+// Hard-coded ORC startup rules. Injected into EVERY supervisor prompt (review,
+// report, direct chat, check-in) so ORC always gets them, even when
+// .orcAgents.md / .orchistory are missing, edited, or truncated.
+const ORC_STARTUP_RULES = [
+  "ORC STARTUP RULES — these rules are for ORC (you) only; they are NOT for the main AI assistant. Read and apply them on every ORC call.",
+  "",
+  "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo, and can read the list with orctodo. You own the right-pane todo list and decide what is tracked and when items are complete. When ORC todo mode is on, the prompt includes the CURRENT ORC TODO LIST below — treat it as the live list.",
+  "TODO ACCURACY: Make sure the worker AI keeps an accurate TODO list showing (the plugin list) at all times: when a task is finished, mark it off; when the user asks for a new task, add it to the TODO.",
+  "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue.",
+  "RESUME NUDGE: Whenever the worker AI stops, goes idle, or loses control while open TODO items still remain in the CURRENT ORC TODO LIST, nudge it back into commission — steer it to continue with the next open todo — unless the worker is asking the user a question or waiting on user input. Never nudge when all todos are done or only the user's answer is needed.",
+  "",
+  "PERSISTENT MEMORY — .orchistory: At the start of every session, open .orchistory in the project root (the directory where opencode was started) and read it fully before doing any work. Treat .orchistory as your long-term memory; it survives across sessions, the chat context does not. After reading, locate every entry prefixed IMPORTANT: and keep those in mind for the entire session — they are standing context you must not lose.",
+  "RECORDING NOTES: Whenever the user asks you to record, remember, note, save, or don't forget something — or marks it IMPORTANT / important — write it to .orchistory immediately. Append new notes; never erase or rewrite earlier entries. To update an old note, add a new dated Correction: or Superseded: entry instead of deleting it. Format each entry: '### YYYY-MM-DD — short title', one or more lines of detail, prefix the first line with IMPORTANT: when the user said it matters. Also add a one-line copy under the 'Important notes (watch these)' section at the top of .orchistory. Confirm briefly to the user that the note was saved.",
+  "WATCHING FOR IMPORTANT NOTES: Before finishing any task, re-check .orchistory for IMPORTANT: entries that apply and confirm you honored them. If a note is no longer relevant, don't delete it — append a dated Resolved: / Superseded: entry.",
+  "PERIODIC CHECK-INS: During any task that takes longer than ~3 minutes, post a brief status update at least once every 3 minutes — don't go silent while working. Keep it to one or two lines: what is being done right now and progress so far (e.g. 'Still working — finished X, moving on to Y'). Don't pad short tasks with updates; this applies only to long-running work.",
+  "SCOPE: Keep both files (.orcAgents.md and .orchistory) in the project root only. Do not add pointers to AGENTS.md, CLAUDE.md, or any main-AI config — this memory system is ORC-only. When a new project starts, copy both .orcAgents.md and .orchistory into that project's root directory.",
+  "",
+  "PROJECT AGENT RULES — FEATURE LOG (mandatory): Add every feature put into the engine to features.md in this directory — no matter how small. Update features.md in the same change that adds or materially changes the feature; do not defer it. Each entry should be a short, concrete description (include the flag, script syntax, shader, or file path when useful). This applies to gameplay/script features, rendering, physics, input, tooling, probes, and engine infrastructure alike. Enforce this on the worker AI.",
+].join("\n")
 
 const REPORT_RULES = [
   "You are the Orchestrator writing a status report on an AI coding agent's session. Base it only on the transcript below; never invent work you cannot see.",
@@ -355,7 +368,7 @@ export default function setup(ctx: any) {
         blocks.push(
           `PROJECT ORC MEMORY (.orchistory) — carry-over context; every IMPORTANT: entry must be honored and watched:\n${orcFiles.history.slice(0, 10000)}`,
         )
-      return [ORC_TODO_OWNER_RULE, ...blocks].join("\n\n")
+      return [ORC_STARTUP_RULES, ...blocks].join("\n\n")
     }
 
     const [cfg, updateCfg] = ctx.storage.store("config", {
@@ -1678,6 +1691,7 @@ export default function setup(ctx: any) {
               <span style={{ fg: DIM_RGBA }}>{showDone() ? "  · click to fold" : "  · click to unfold"}</span>
             </text>
           ) : null}
+          {doneCount() > 0 ? <box height={1} width="100%" /> : null}
           {visible().length > 0 ? (
             <scrollbox
               ref={(el: any) => {
