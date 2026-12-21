@@ -27,6 +27,7 @@ const ORC_TODO_RULE = [
   "The list lives in this session's right sidebar under ORC TODO. Check items off as soon as the work is verified done.",
   "If the user sends a new order or task while you are busy with another task, instantly append it to the ORC todo list with `orcaddtodo` — do not wait for the current task to finish and do not drop it.",
   "When the user asks to add tasks to the TODO (e.g. 'add all that to todo' or 'add this to the todo'), call `orcaddtodo` for EVERY distinct task — not just one — and check `orctodo` first so you never add a duplicate of an open item (same meaning, even if worded differently).",
+  "It is perfectly OK for you to intercept the user's requests and auto-inject them into the ORC todo list with `orcaddtodo` — do it proactively without asking permission. Just check `orctodo` first so you never add a duplicate (same meaning, even if worded differently; near-duplicates are rejected automatically).",
   "If you stop or lose control while open ORC todos still remain and you are not asking the user a question, ORC will nudge you back into commission to continue with the next open todo. If you need a decision or answer from the user, ask your question clearly — ORC will not nudge while a user question is pending.",
 ].join(" ")
 
