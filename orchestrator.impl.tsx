@@ -455,7 +455,12 @@ export default function setup(ctx: any) {
       if (!orcTodos || !sessionID || !todoEnabled()) return ""
       try {
         const result: any = await orcTodos.list({ sessionID })
-        const items: any[] = Array.isArray(result?.items) ? result.items : []
+        const rawItems: any[] = Array.isArray(result?.items) ? result.items : []
+        // Same order as the sidebar: completed (newest first) on top, then open.
+        const items: any[] = [
+          ...rawItems.filter((item) => item?.done).sort((a, b) => (b?.completedAt ?? 0) - (a?.completedAt ?? 0)),
+          ...rawItems.filter((item) => !item?.done),
+        ]
         if (!items.length) return "CURRENT ORC TODO LIST (this session — you own it): (empty)"
         const done = items.filter((item) => item.done).length
         const lines = items.map((item) => {
@@ -1536,15 +1541,25 @@ export default function setup(ctx: any) {
         if (hours < 24) return `${hours}h`
         return `${Math.floor(hours / 24)}d`
       }
-      const all = () => props.items ?? []
+      // Completed tasks sit at the TOP of the list, most recently completed
+      // first. Open tasks keep their creation order underneath.
+      const all = () => {
+        const list = props.items ?? []
+        const done = list
+          .filter((item: any) => item?.done)
+          .sort((a: any, b: any) => (b?.completedAt ?? 0) - (a?.completedAt ?? 0))
+        const open = list.filter((item: any) => !item?.done)
+        return [...done, ...open]
+      }
       const doneCount = () => all().filter((item: any) => item?.done).length
       const activeOpen = () => all().find((item: any) => !item?.done)
       const activeID = () => activeOpen()?.id
-      // Follow the first open task; if everything is done, follow the newest.
+      // Follow the first open task; if everything is done, follow the newest
+      // completion (which sorts to the top).
       const activeIndex = () => {
         const list = all()
         const index = list.findIndex((item: any) => !item?.done)
-        return index >= 0 ? index : Math.max(0, list.length - 1)
+        return index >= 0 ? index : 0
       }
       const [traceTick, setTraceTick] = createSignal(0)
       const traceTimer = setInterval(() => setTraceTick((value) => value + 1), TRACE_TICK_MS)

@@ -229,7 +229,12 @@ export default Plugin.define({
           if (!sessionID) return { content: "No session context: cannot read the ORC todo list." }
           const filter = String(input?.status ?? "all").toLowerCase()
           const items = state.bySession[sessionID] ?? []
-          const shown = items.filter((item) => (filter === "open" ? !item.done : filter === "done" ? item.done : true))
+          // Same order as the sidebar: completed (newest first) on top, then open.
+          const ordered = [
+            ...items.filter((item) => item.done).sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0)),
+            ...items.filter((item) => !item.done),
+          ]
+          const shown = ordered.filter((item) => (filter === "open" ? !item.done : filter === "done" ? item.done : true))
           if (!shown.length) {
             return {
               content: items.length
