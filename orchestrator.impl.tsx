@@ -5,8 +5,39 @@ import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { OrcTodos } from "./rpc"
-import { activeTodoIndex, doneTodos, openTodos, visibleTodos } from "./todo-order"
-import { scoreCadence } from "./todo-cadence"
+
+// NOTE: the todo ordering/cadence helpers below are INLINED copies of
+// todo-order.ts / todo-cadence.ts (kept identical; tests cover the modules).
+// Reason: /orcon in an already-running TUI only evicts orchestrator.impl.tsx
+// from require.cache, so importing local helpers can link against stale cached
+// modules ("Export named 'scoreCadence' not found ...") and fail the reload.
+// Inlining makes /orcon reloads work without restarting the TUI.
+type TodoLike = { id: string; text: string; done: boolean; createdAt?: number; completedAt?: number }
+function doneTodos<T extends TodoLike>(items: T[]): T[] {
+  return (items ?? []).filter((item) => item?.done).sort((a, b) => (b?.completedAt ?? 0) - (a?.completedAt ?? 0))
+}
+function openTodos<T extends TodoLike>(items: T[]): T[] {
+  return (items ?? []).filter((item) => !item?.done)
+}
+function visibleTodos<T extends TodoLike>(items: T[], showDone: boolean): T[] {
+  return showDone ? [...doneTodos(items), ...openTodos(items)] : openTodos(items)
+}
+function activeTodoIndex<T extends TodoLike>(visible: T[]): number {
+  const index = (visible ?? []).findIndex((item) => !item?.done)
+  return index >= 0 ? index : 0
+}
+function scoreCadence(input: {
+  last: number | undefined
+  now: number
+  active: boolean
+  intervalMs: number
+}): { evaluate: boolean; last: number | undefined } {
+  if (!input.active) return { evaluate: false, last: input.last }
+  if (input.last !== undefined && input.now - input.last < input.intervalMs) {
+    return { evaluate: false, last: input.last }
+  }
+  return { evaluate: true, last: input.now }
+}
 
 // Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
 
