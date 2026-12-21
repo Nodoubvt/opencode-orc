@@ -1004,15 +1004,24 @@ export default function setup(ctx: any) {
         )
         if (!alive) return
         const parsed = firstJson(raw) as any
-        const scoreRaw = Number(parsed?.score ?? parsed?.rating ?? parsed?.value)
-        if (!Number.isFinite(scoreRaw)) return
+        let scoreRaw = Number(parsed?.score ?? parsed?.rating ?? parsed?.value)
+        // Supervisors sometimes wrap JSON in prose or use "score: 87" instead —
+        // don't silently drop the evaluation in that case.
+        if (!Number.isFinite(scoreRaw)) {
+          const match = String(raw).match(/(?:score|rating)\s*[:=]\s*(\d{1,3})/i)
+          if (match) scoreRaw = Number(match[1])
+        }
+        if (!Number.isFinite(scoreRaw)) {
+          if (alive) toast(`Evaluation reply had no score: ${clip(raw, 120)}`, "warning")
+          return
+        }
         const score = Math.max(1, Math.min(100, Math.round(scoreRaw)))
         const summary =
           typeof parsed?.summary === "string"
             ? parsed.summary.trim()
             : typeof parsed?.note === "string"
               ? parsed.note.trim()
-              : ""
+              : String(raw).match(/(?:summary|reason)\s*:\s*([^\n]+)/i)?.[1]?.trim() ?? ""
         patch(sessionID, (entry) => {
           entry.score = score
           entry.scoreAt = Date.now()
