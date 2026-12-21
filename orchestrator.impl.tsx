@@ -194,7 +194,8 @@ const SUPERVISOR_RULES = [
 // Injected into every supervisor prompt (review, report, direct chat, check-in)
 // so ORC always knows it is the sole todo authority.
 const ORC_TODO_OWNER_RULE =
-  "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo. You own the right-pane todo list and decide what is tracked and when items are complete."
+  "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo. You own the right-pane todo list and decide what is tracked and when items are complete. " +
+  "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue."
 
 const REPORT_RULES = [
   "You are the Orchestrator writing a status report on an AI coding agent's session. Base it only on the transcript below; never invent work you cannot see.",
