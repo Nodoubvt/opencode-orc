@@ -1541,23 +1541,22 @@ export default function setup(ctx: any) {
         if (hours < 24) return `${hours}h`
         return `${Math.floor(hours / 24)}d`
       }
-      // Completed tasks sit at the TOP of the list, most recently completed
-      // first. Open tasks keep their creation order underneath.
-      const all = () => {
-        const list = props.items ?? []
-        const done = list
+      // Completed tasks live in a collapsible "Completed (N)" section at the
+      // FRONT of the list (collapsed by default, click the header to unfold).
+      // Open tasks always stay visible below, in creation order.
+      const raw = () => props.items ?? []
+      const doneList = () =>
+        raw()
           .filter((item: any) => item?.done)
           .sort((a: any, b: any) => (b?.completedAt ?? 0) - (a?.completedAt ?? 0))
-        const open = list.filter((item: any) => !item?.done)
-        return [...done, ...open]
-      }
-      const doneCount = () => all().filter((item: any) => item?.done).length
-      const activeOpen = () => all().find((item: any) => !item?.done)
-      const activeID = () => activeOpen()?.id
-      // Follow the first open task; if everything is done, follow the newest
-      // completion (which sorts to the top).
+      const openList = () => raw().filter((item: any) => !item?.done)
+      const [showDone, setShowDone] = createSignal(false)
+      const [hoverFold, setHoverFold] = createSignal(false)
+      const visible = () => (showDone() ? [...doneList(), ...openList()] : openList())
+      const doneCount = () => doneList().length
+      const activeID = () => openList()[0]?.id
       const activeIndex = () => {
-        const list = all()
+        const list = visible()
         const index = list.findIndex((item: any) => !item?.done)
         return index >= 0 ? index : 0
       }
@@ -1573,7 +1572,7 @@ export default function setup(ctx: any) {
       const traceWidth = (item: any) => Math.max(6, Math.min(labelOf(item).length, Math.max(6, cols() - 5)))
       const itemLines = (item: any) =>
         1 + (item?.id === activeID() ? 1 : 0) + Math.max(1, Math.ceil(18 / cols())) + 1
-      const totalLines = () => all().reduce((sum: number, item: any) => sum + itemLines(item), 0)
+      const totalLines = () => visible().reduce((sum: number, item: any) => sum + itemLines(item), 0)
       const viewHeight = () => Math.min(Math.max(totalLines(), 1), TODO_VIEW_ROWS)
 
       // User override: the red [x] removes a task from the list outright.
@@ -1596,9 +1595,25 @@ export default function setup(ctx: any) {
         console.warn(`[orchestrator] todo auto-scroll ${stage} failed:`, String(error))
       }
       const itemDomID = (item: any) => `orc-todo-${item?.id ?? ""}`
+      const scrollToTop = () => {
+        try {
+          if (!scroller) return
+          if (typeof scroller.scrollTo === "function") scroller.scrollTo(0)
+          else scroller.scrollTop = 0
+        } catch {}
+      }
+      // Unfolding shows the completed block from its top instead of snapping
+      // the view down to the active open task.
+      const toggleDone = () => {
+        const next = !showDone()
+        setShowDone(next)
+        if (next) {
+          for (const ms of [0, 30, 80, 260, 400]) setTimeout(scrollToTop, ms)
+        }
+      }
       const applyScroll = () => {
         if (!scroller) return
-        const list = all()
+        const list = visible()
         if (!list.length) return
         const index = Math.max(0, Math.min(activeIndex(), list.length - 1))
         const active = list[index]
@@ -1622,9 +1637,9 @@ export default function setup(ctx: any) {
         }
       }
       const scrollSig = () =>
-        all()
+        visible()
           .map((item: any) => `${item?.id}:${item?.done ? 1 : 0}:${item?.completedAt ?? ""}:${item?.text ?? ""}`)
-          .join("|") + `#${activeIndex()}#${width()}`
+          .join("|") + `#${activeIndex()}#${width()}#${showDone() ? 1 : 0}`
       createEffect(() => {
         scrollSig()
         queueMicrotask(applyScroll)
@@ -1646,11 +1661,28 @@ export default function setup(ctx: any) {
         >
           <text>
             <span style={{ fg: ORC_RGBA, bold: true }}>{` ⚑ ORC TODO `}</span>
-            <span style={{ fg: OK_RGBA }}>{`${doneCount()}/${all().length}`}</span>
+            <span style={{ fg: OK_RGBA }}>{`${doneCount()}/${raw().length}`}</span>
             <span style={{ fg: DIM_RGBA }}>{` · this session only`}</span>
           </text>
           <box height={1} width="100%" />
-          {all().length > 0 ? (
+          {doneCount() > 0 ? (
+            <text
+              onMouseDown={(ev: any) => {
+                try {
+                  ev?.preventDefault?.()
+                } catch {}
+                toggleDone()
+              }}
+              onMouseOver={() => setHoverFold(true)}
+              onMouseOut={() => setHoverFold(false)}
+            >
+              <span style={{ fg: hoverFold() ? WHITE_RGBA : OK_RGBA, bold: true }}>
+                {` ${showDone() ? "▾" : "▸"} Completed (${doneCount()})`}
+              </span>
+              <span style={{ fg: DIM_RGBA }}>{showDone() ? "  · click to fold" : "  · click to unfold"}</span>
+            </text>
+          ) : null}
+          {visible().length > 0 ? (
             <scrollbox
               ref={(el: any) => {
                 scroller = el
@@ -1663,7 +1695,7 @@ export default function setup(ctx: any) {
               horizontalScrollbarOptions={{ visible: false }}
               onSizeChange={() => queueMicrotask(applyScroll)}
             >
-              {all().map((item: any) => {
+              {visible().map((item: any) => {
                 const label = labelOf(item)
                 const isActive = item?.id === activeID()
                 return (
