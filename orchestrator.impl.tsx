@@ -1794,6 +1794,11 @@ export default function setup(ctx: any) {
               </span>
             </text>
           ) : null}
+          {on() && topLevel() && entry().score <= 0 ? (
+            <text>
+              <span style={{ fg: DIM_RGBA }}>{`  ★ score — pending · 15m of work or /orcevalreport`}</span>
+            </text>
+          ) : null}
           {on() && topLevel() && entry().message ? (
             <text>
               <span style={{ fg: entry().verdict === "stop" ? STOP_RGBA : STEER_RGBA }}>
