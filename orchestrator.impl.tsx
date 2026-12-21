@@ -194,7 +194,7 @@ const SUPERVISOR_RULES = [
 // Injected into every supervisor prompt (review, report, direct chat, check-in)
 // so ORC always knows it is the sole todo authority.
 const ORC_TODO_OWNER_RULE =
-  "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo. You own the right-pane todo list and decide what is tracked and when items are complete. " +
+  "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo, and can read the list with orctodo. You own the right-pane todo list and decide what is tracked and when items are complete. When ORC todo mode is on, the prompt includes the CURRENT ORC TODO LIST below — treat it as the live list. " +
   "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue."
 
 const REPORT_RULES = [
@@ -436,6 +436,42 @@ export default function setup(ctx: any) {
         for (const value of ops.checkOff ?? []) await orcTodos.checkOff({ sessionID, text: value })
       } catch (error) {
         console.warn("[orchestrator] todo ops failed:", error)
+      }
+    }
+
+    // The supervisor model has no tools, so include the live ORC todo list in
+    // its prompt: it owns the list and must see what is already on it.
+    const relTime = (at?: number): string => {
+      if (!at) return "?"
+      const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000))
+      if (seconds < 60) return `${seconds}s ago`
+      const minutes = Math.floor(seconds / 60)
+      if (minutes < 60) return `${minutes}m ago`
+      const hours = Math.floor(minutes / 60)
+      if (hours < 24) return `${hours}h ago`
+      return `${Math.floor(hours / 24)}d ago`
+    }
+    const todoBlock = async (sessionID: string): Promise<string> => {
+      if (!orcTodos || !sessionID || !todoEnabled()) return ""
+      try {
+        const result: any = await orcTodos.list({ sessionID })
+        const items: any[] = Array.isArray(result?.items) ? result.items : []
+        if (!items.length) return "CURRENT ORC TODO LIST (this session — you own it): (empty)"
+        const done = items.filter((item) => item.done).length
+        const lines = items.map((item) => {
+          const label = clip(item?.text, 140)
+          const stamp = item.done
+            ? `completed ${relTime(item?.completedAt)}`
+            : `added ${relTime(item?.createdAt)}`
+          return `${item.done ? "[●]" : "[ ]"} ${label} (id ${item.id}, ${stamp})`
+        })
+        return [
+          `CURRENT ORC TODO LIST (${done}/${items.length} done) — this session; you own it.`,
+          "Add missing work with todo.add in your verdict (or steer the worker to orcaddtodo); check items off with todo.checkOff only when verified done.",
+          ...lines,
+        ].join("\n")
+      } catch {
+        return ""
       }
     }
     void refreshTodos()
@@ -718,9 +754,10 @@ export default function setup(ctx: any) {
         const messages = await messagesOf(sessionID)
         if (!alive) return
         const orc = orcPreamble()
+        const todos = await todoBlock(sessionID)
         const raw = await askSupervisor(
           model,
-          `${CHECKIN_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`,
+          `${CHECKIN_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`,
         )
         if (!alive) return
         const text = String(raw)
@@ -798,7 +835,9 @@ export default function setup(ctx: any) {
         })
         try {
           const orc = orcPreamble()
-          const prompt = `${SUPERVISOR_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`
+          const todos = await todoBlock(sessionID)
+          if (!alive) return
+          const prompt = `${SUPERVISOR_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`
           const raw = await askSupervisor(model, prompt)
           if (!alive) return
           const verdict = parseVerdict(raw)
@@ -928,7 +967,9 @@ export default function setup(ctx: any) {
         const messages = await messagesOf(sessionID)
         if (!alive) return
         const orc = orcPreamble()
-        const raw = await askSupervisor(model, `${REPORT_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`)
+        const todos = await todoBlock(sessionID)
+        if (!alive) return
+        const raw = await askSupervisor(model, `${REPORT_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`)
         if (!alive) return
         const text = String(raw)
           .replace(/^```[a-z]*\s*/i, "")
@@ -985,6 +1026,8 @@ export default function setup(ctx: any) {
         const messages = await messagesOf(sessionID)
         if (!alive) return null
         const orc = orcPreamble()
+        const todos = await todoBlock(sessionID)
+        if (!alive) return null
         const chat = history.length
           ? `\n\nPRIVATE CHAT HISTORY (newest last; only you and the user see this):\n${history
               .slice(-8)
@@ -993,7 +1036,7 @@ export default function setup(ctx: any) {
           : ""
         const raw = await askSupervisor(
           model,
-          `${DIRECT_RULES}\n\n${orc ? `${orc}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}${chat}\n\nUSER MESSAGE TO ORCHESTRATOR:\n${clip(text, 2000)}`,
+          `${DIRECT_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}${chat}\n\nUSER MESSAGE TO ORCHESTRATOR:\n${clip(text, 2000)}`,
         )
         if (!alive) return null
         const reply = String(raw)

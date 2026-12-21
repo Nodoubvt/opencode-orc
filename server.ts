@@ -22,9 +22,20 @@ const RULE_MARKER = "ORC TODO OWNERSHIP"
 const ORC_TODO_RULE = [
   `${RULE_MARKER} (authoritative): The Orchestrator (ORC) is the ONLY owner of TODOs in this session.`,
   "The built-in todo tool (`todowrite`) is DISABLED on purpose while ORC mode is on. It is NOT broken — do not call it and do not tell the user it is broken.",
-  "To add a todo, call `orcaddtodo` with the task text. To mark a todo complete, call `orccheckofftodo` with its id or exact text.",
+  "To see what is already on the list, call `orctodo` (read-only). To add a todo, call `orcaddtodo` with the task text. To mark a todo complete, call `orccheckofftodo` with its id or exact text.",
   "The list lives in this session's right sidebar under ORC TODO. Check items off as soon as the work is verified done.",
 ].join(" ")
+
+function ago(at?: number): string {
+  if (!at) return ""
+  const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000))
+  if (seconds < 60) return `${seconds}s ago`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h ago`
+  return `${Math.floor(hours / 24)}d ago`
+}
 
 function newId(): string {
   try {
@@ -193,6 +204,48 @@ export default Plugin.define({
           } catch {}
           const result = await checkOff(sessionID, { id, text })
           return { content: result.ok ? `ORC todo checked off: ${result.item?.text ?? id ?? text}.` : "No matching open ORC todo found in this session." }
+        },
+      })
+
+      editor.add({
+        name: "orctodo",
+        description:
+          "Read this session's ORC-owned todo list (read-only): open and completed items with ids, state and timestamps. Call it before adding or checking off so you do not duplicate or miss items.",
+        input: {
+          type: "object",
+          properties: {
+            status: {
+              type: "string",
+              enum: ["open", "done", "all"],
+              description: "Filter: open, done, or all (default: all)",
+            },
+          },
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (input: any, context: any) => {
+          if (!state.enabled) return { content: "ORC todo mode is off. Use /orctodoon or the built-in todowrite tool." }
+          const sessionID = String(context?.sessionID ?? "")
+          if (!sessionID) return { content: "No session context: cannot read the ORC todo list." }
+          const filter = String(input?.status ?? "all").toLowerCase()
+          const items = state.bySession[sessionID] ?? []
+          const shown = items.filter((item) => (filter === "open" ? !item.done : filter === "done" ? item.done : true))
+          if (!shown.length) {
+            return {
+              content: items.length
+                ? `No ${filter === "done" ? "completed" : "open"} ORC todos in this session (${items.length} total).`
+                : "ORC todo list is empty for this session.",
+            }
+          }
+          const done = items.filter((item) => item.done).length
+          const lines = shown.map((item) => {
+            const stateTag = item.done ? "[●]" : "[ ]"
+            const stamp = item.done ? `completed ${ago(item.completedAt)}` : `added ${ago(item.createdAt)}`
+            return `${stateTag} ${item.text} (id ${item.id}, ${stamp})`
+          })
+          return {
+            content: [`ORC TODO LIST (${done}/${items.length} done) — this session only:`, ...lines].join("\n"),
+          }
         },
       })
     })
