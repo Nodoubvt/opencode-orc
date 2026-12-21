@@ -149,7 +149,7 @@ function parseVerdict(raw: string): {
   const parsed = firstJson(raw) as any
   const note = typeof parsed?.note === "string" ? parsed.note.trim() : ""
   const todo = {
-    add: Array.isArray(parsed?.todo?.add) ? parsed.todo.add.slice(0, 3).map((v: unknown) => clip(v, 200)).filter(Boolean) : [],
+    add: Array.isArray(parsed?.todo?.add) ? parsed.todo.add.slice(0, 5).map((v: unknown) => clip(v, 200)).filter(Boolean) : [],
     checkOff: Array.isArray(parsed?.todo?.checkOff) ? parsed.todo.checkOff.slice(0, 5).map((v: unknown) => clip(v, 200)).filter(Boolean) : [],
   }
   const verdict = parsed?.verdict
@@ -190,7 +190,7 @@ const SUPERVISOR_RULES = [
   "",
   'Rules: when you notice a real issue — even a small one about correctness, completeness, verification, or following what the user asked — speak up instead of letting it slide. Use "steer" with a short, concrete next step (e.g. "run the test suite before claiming the fix works"; "the user asked for X, not Y"). Keep messages specific and non-repetitive. Reserve "ok" for turns that are genuinely on track. Do not nitpick harmless style preferences. Never use steer for status updates, encouragement, or recaps. Use "stop" only for a clearly wrong, destructive or hopeless path; severity 1-3 (3 = urgent). When verdict is "ok", message must be "".',
   'The "note" is private (never shown to the agent): one plain sentence (max 20 words) describing what is happening now, used only when the user asks for a manual check. Never write filler like "everything is fine".',
-  'The "todo" object is optional and is how you manage the list: "add" takes at most 3 short imperative items, "checkOff" takes at most 5 ids or exact item texts of work that is actually complete. Never re-add an item that is already open. Omit "todo" entirely when nothing changes.',
+  'The "todo" object is optional and is how you manage the list: "add" takes at most 5 short imperative items, "checkOff" takes at most 5 ids or exact item texts of work that is actually complete. Never re-add an item that is already open or a rewording of one. If the user asked to add several tasks, add every distinct one. Omit "todo" entirely when nothing changes.',
 ].join("\n")
 
 // Hard-coded ORC startup rules. Injected into EVERY supervisor prompt (review,
@@ -202,6 +202,8 @@ const ORC_STARTUP_RULES = [
   "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo, and can read the list with orctodo. You own the right-pane todo list and decide what is tracked and when items are complete. When ORC todo mode is on, the prompt includes the CURRENT ORC TODO LIST below — treat it as the live list.",
   "TODO ACCURACY: Make sure the worker AI keeps an accurate TODO list showing (the plugin list) at all times: when a task is finished, mark it off; when the user asks for a new task, add it to the TODO.",
   "NEW ORDERS WHILE BUSY: When the worker AI is busy with a task and the user enters a new order or task, you MUST instantly append it to the TODO list (emit it in your verdict's todo.add → orcaddtodo, or steer the worker to add it) — do not wait for the current task to finish and never drop it.",
+  "USER TODO REQUESTS: When the user asks to add tasks to the TODO (e.g. 'add all that to todo' or 'add this to the todo'), verify EVERY distinct task from the request/conversation is on the list — emit all missing ones in your verdict's todo.add (orcaddtodo) or steer the worker to add them. Never settle for just one item when several were requested; check the transcript against the CURRENT ORC TODO LIST.",
+  "NO DUPLICATE TODOS: Before adding, compare against the CURRENT ORC TODO LIST. Never add an item that duplicates an open item, even if worded differently — reuse/check off the existing item instead of creating a paraphrased copy.",
   "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue.",
   "RESUME NUDGE: Whenever the worker AI stops, goes idle, or loses control while open TODO items still remain in the CURRENT ORC TODO LIST, nudge it back into commission — steer it to continue with the next open todo — unless the worker is asking the user a question or waiting on user input. Never nudge when all todos are done or only the user's answer is needed.",
   "",

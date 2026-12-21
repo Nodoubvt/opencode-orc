@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { OrcTodos } from "./rpc"
+import { isDuplicateTodoText } from "./todo-order"
 
 type OrcTodoItem = {
   id: string
@@ -25,6 +26,7 @@ const ORC_TODO_RULE = [
   "To see what is already on the list, call `orctodo` (read-only). To add a todo, call `orcaddtodo` with the task text. To mark a todo complete, call `orccheckofftodo` with its id or exact text.",
   "The list lives in this session's right sidebar under ORC TODO. Check items off as soon as the work is verified done.",
   "If the user sends a new order or task while you are busy with another task, instantly append it to the ORC todo list with `orcaddtodo` — do not wait for the current task to finish and do not drop it.",
+  "When the user asks to add tasks to the TODO (e.g. 'add all that to todo' or 'add this to the todo'), call `orcaddtodo` for EVERY distinct task — not just one — and check `orctodo` first so you never add a duplicate of an open item (same meaning, even if worded differently).",
   "If you stop or lose control while open ORC todos still remain and you are not asking the user a question, ORC will nudge you back into commission to continue with the next open todo. If you need a decision or answer from the user, ask your question clearly — ORC will not nudge while a user question is pending.",
 ].join(" ")
 
@@ -102,7 +104,8 @@ export default Plugin.define({
         .trim()
         .slice(0, MAX_TEXT)
       const items = itemsFor(sessionID)
-      const existing = items.find((item) => !item.done && item.text.toLowerCase() === clean.toLowerCase())
+      // Reject exact AND near-duplicate wording of an open item (paraphrases).
+      const existing = items.find((item) => !item.done && isDuplicateTodoText(item.text, clean))
       if (existing) return existing
       if (items.filter((item) => !item.done).length >= MAX_OPEN) {
         return { id: newId(), sessionID, text: `[limit reached] ${clean}`.slice(0, MAX_TEXT), done: false, createdAt: Date.now() }
@@ -118,9 +121,11 @@ export default Plugin.define({
       const id = typeof input?.id === "string" ? input.id.trim() : ""
       const text = typeof input?.text === "string" ? input.text.trim().toLowerCase() : ""
       if (!id && !text) return { ok: false }
-      const item = itemsFor(sessionID).find(
-        (entry) => !entry.done && (id ? entry.id === id : entry.text.toLowerCase() === text || entry.text.toLowerCase().includes(text)),
-      )
+      const items = itemsFor(sessionID)
+      const item =
+        items.find(
+          (entry) => !entry.done && (id ? entry.id === id : entry.text.toLowerCase() === text || entry.text.toLowerCase().includes(text)),
+        ) ?? (!id && text ? items.find((entry) => !entry.done && isDuplicateTodoText(entry.text, text)) : undefined)
       if (!item) return { ok: false }
       item.done = true
       item.completedAt = Date.now()

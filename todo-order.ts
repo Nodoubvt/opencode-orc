@@ -39,3 +39,42 @@ export function activeTodoIndex<T extends TodoLike>(visible: T[]): number {
   const index = (visible ?? []).findIndex((item) => !item?.done)
   return index >= 0 ? index : 0
 }
+
+const TODO_STOP_WORDS = new Set([
+  "the", "a", "an", "to", "for", "of", "and", "or", "in", "on", "with", "at", "by",
+  "is", "be", "it", "this", "that", "as", "vs", "versus", "from",
+])
+
+/** Significant lowercase words of a todo text (for near-duplicate matching). */
+export function todoWords(text: string): string[] {
+  return String(text ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length > 0 && !TODO_STOP_WORDS.has(word))
+}
+
+/**
+ * True when two todo texts describe the same task, even if worded differently
+ * (e.g. "Measure warm cleanup latency (81ms setup)" vs
+ * "Measure warm cleanup latency vs 81ms setup baseline").
+ */
+export function isDuplicateTodoText(a: string, b: string): boolean {
+  const left = String(a ?? "").trim().toLowerCase()
+  const right = String(b ?? "").trim().toLowerCase()
+  if (!left || !right) return false
+  if (left === right) return true
+  const aw = todoWords(a)
+  const bw = todoWords(b)
+  if (!aw.length || !bw.length) return false
+  const aj = aw.join(" ")
+  const bj = bw.join(" ")
+  if (aj === bj || aj.includes(bj) || bj.includes(aj)) return true
+  const bSet = new Set(bw)
+  const common = aw.filter((word) => bSet.has(word)).length
+  if (!common) return false
+  const jaccard = common / (aw.length + bw.length - common)
+  const overlap = common / Math.min(aw.length, bw.length)
+  return jaccard >= 0.6 || overlap >= 0.8
+}

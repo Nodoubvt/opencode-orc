@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { activeTodoIndex, doneTodos, openTodos, visibleTodos } from "./todo-order"
+import { activeTodoIndex, doneTodos, isDuplicateTodoText, openTodos, todoWords, visibleTodos } from "./todo-order"
 
 const items = [
   { id: "a", text: "A open", done: false, createdAt: 1 },
@@ -48,4 +48,20 @@ test("completing the active item moves it into the completed block and advances 
   expect(unfolded.map((i) => i.id)).toEqual(["a", "d", "b", "c"])
   expect(activeTodoIndex(unfolded)).toBe(3)
   expect(unfolded[activeTodoIndex(unfolded)].id).toBe("c")
+})
+
+test("near-duplicate todo wording is detected (real MotorFX duplicate pair)", () => {
+  const original = "Measure MotorFX warm local-llama cleanup latency (equivalent of other setup 81ms)"
+  const paraphrased = "Measure MotorFX warm local-llama cleanup latency vs 81ms setup baseline"
+  expect(isDuplicateTodoText(original, paraphrased)).toBe(true)
+  expect(isDuplicateTodoText(original, original.toLowerCase())).toBe(true)
+  expect(isDuplicateTodoText("Fix build", "Fix build output")).toBe(true)
+  expect(todoWords(original)).toContain("motorfx")
+})
+
+test("different tasks are not treated as duplicates", () => {
+  expect(isDuplicateTodoText("Add tests for parser", "Add tests for lexer")).toBe(false)
+  expect(isDuplicateTodoText("Step 1 — orientation and repo check", "Step 2 — read the failing test output")).toBe(false)
+  expect(isDuplicateTodoText("Stretch Clerk panel up to top of script frame", "Clerk rich messages: emoji + graphical glyph fonts render in panel")).toBe(false)
+  expect(isDuplicateTodoText("", "anything")).toBe(false)
 })
