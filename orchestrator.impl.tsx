@@ -1610,11 +1610,18 @@ export default function setup(ctx: any) {
       const [width, setWidth] = createSignal(40)
       const [hoverRemove, setHoverRemove] = createSignal<string | null>(null)
       const cols = () => Math.max(16, width() - 1)
-      // Reserve room for the "[ ] " prefix and the trailing " [x]" remove button.
-      const labelOf = (item: any) => clip(item?.text, Math.max(10, cols() - 9))
-      const traceWidth = (item: any) => Math.max(6, Math.min(labelOf(item).length, Math.max(6, cols() - 5)))
-      const itemLines = (item: any) =>
-        1 + (item?.id === activeID() ? 1 : 0) + Math.max(1, Math.ceil(18 / cols())) + 1
+      // Full task text (never clipped) — wraps naturally across as many lines as needed.
+      const textOf = (item: any) => String(item?.text ?? "").replace(/\s+/g, " ").trim()
+      const stampOf = (item: any) =>
+        `${item?.done ? "completed" : "added"} ${ago(item?.done ? item?.completedAt : item?.createdAt)}`
+      const traceWidth = (item: any) => Math.max(6, Math.min(textOf(item).length, Math.max(6, cols() - 5)))
+      // Compact rows: wrapped title + inline " · added 49s" + " [x]" on the same flow;
+      // only the active task adds its animated trace line.
+      const itemLines = (item: any) => {
+        const avail = Math.max(12, cols() - 4)
+        const chars = 4 + textOf(item).length + 3 + stampOf(item).length
+        return Math.max(1, Math.ceil(chars / avail)) + (item?.id === activeID() ? 1 : 0)
+      }
       const totalLines = () => visible().reduce((sum: number, item: any) => sum + itemLines(item), 0)
       const viewHeight = () => Math.min(Math.max(totalLines(), 1), TODO_VIEW_ROWS)
 
@@ -1702,30 +1709,29 @@ export default function setup(ctx: any) {
             if (typeof w === "number" && w > 0) queueMicrotask(() => setWidth(w))
           }}
         >
-          <text>
-            <span style={{ fg: ORC_RGBA, bold: true }}>{` ⚑ ORC TODO `}</span>
-            <span style={{ fg: OK_RGBA }}>{`${doneCount()}/${raw().length}`}</span>
-            <span style={{ fg: DIM_RGBA }}>{` · this session only`}</span>
-          </text>
-          <box height={1} width="100%" />
-          {doneCount() > 0 ? (
-            <text
-              onMouseDown={(ev: any) => {
-                try {
-                  ev?.preventDefault?.()
-                } catch {}
-                toggleDone()
-              }}
-              onMouseOver={() => setHoverFold(true)}
-              onMouseOut={() => setHoverFold(false)}
-            >
-              <span style={{ fg: hoverFold() ? WHITE_RGBA : OK_RGBA, bold: true }}>
-                {` ${showDone() ? "▾" : "▸"} Completed (${doneCount()})`}
-              </span>
-              <span style={{ fg: DIM_RGBA }}>{showDone() ? "  · click to fold" : "  · click to unfold"}</span>
+          <box flexDirection="row">
+            <text>
+              <span style={{ fg: ORC_RGBA, bold: true }}>{` ⚑ ORC TODO `}</span>
+              <span style={{ fg: OK_RGBA }}>{`${doneCount()}/${raw().length}`}</span>
             </text>
-          ) : null}
-          {doneCount() > 0 ? <box height={1} width="100%" /> : null}
+            {doneCount() > 0 ? (
+              <text
+                onMouseDown={(ev: any) => {
+                  try {
+                    ev?.preventDefault?.()
+                  } catch {}
+                  toggleDone()
+                }}
+                onMouseOver={() => setHoverFold(true)}
+                onMouseOut={() => setHoverFold(false)}
+              >
+                <span style={{ fg: hoverFold() ? WHITE_RGBA : OK_RGBA, bold: true }}>
+                  {`  ${showDone() ? "▾" : "▸"} Completed (${doneCount()})`}
+                </span>
+              </text>
+            ) : null}
+          </box>
+          <box height={1} width="100%" />
           {visible().length > 0 ? (
             <scrollbox
               ref={(el: any) => {
@@ -1740,14 +1746,15 @@ export default function setup(ctx: any) {
               onSizeChange={() => queueMicrotask(applyScroll)}
             >
               {visible().map((item: any) => {
-                const label = labelOf(item)
+                const text = textOf(item)
                 const isActive = item?.id === activeID()
                 return (
                   <box id={itemDomID(item)} flexDirection="column">
-                    <box flexDirection="row">
-                      <text>
+                    <box flexDirection="row" width="100%">
+                      <text flexGrow={1}>
                         <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
-                        <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${label}`}</span>
+                        <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${text}`}</span>
+                        <span style={{ fg: DIM_RGBA }}>{` · ${stampOf(item)}`}</span>
                       </text>
                       <text
                         onMouseDown={(ev: any) => {
@@ -1775,14 +1782,6 @@ export default function setup(ctx: any) {
                         </span>
                       </text>
                     ) : null}
-                    <text>
-                      <span style={{ fg: DIM_RGBA }}>
-                        {`     ${item?.done ? "completed" : "added"} ${ago(item?.done ? item?.completedAt : item?.createdAt)}`}
-                      </span>
-                    </text>
-                    <text>
-                      <span style={{ fg: DIM_RGBA }}>{`   ────────────────────────`}</span>
-                    </text>
                   </box>
                 )
               })}
