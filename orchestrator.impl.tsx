@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { OrcTodos } from "./rpc"
+import { activeTodoIndex, doneTodos, openTodos, visibleTodos } from "./todo-order"
 
 // Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
 
@@ -1545,21 +1546,14 @@ export default function setup(ctx: any) {
       // FRONT of the list (collapsed by default, click the header to unfold).
       // Open tasks always stay visible below, in creation order.
       const raw = () => props.items ?? []
-      const doneList = () =>
-        raw()
-          .filter((item: any) => item?.done)
-          .sort((a: any, b: any) => (b?.completedAt ?? 0) - (a?.completedAt ?? 0))
-      const openList = () => raw().filter((item: any) => !item?.done)
       const [showDone, setShowDone] = createSignal(false)
       const [hoverFold, setHoverFold] = createSignal(false)
-      const visible = () => (showDone() ? [...doneList(), ...openList()] : openList())
+      const doneList = () => doneTodos(raw())
+      const openList = () => openTodos(raw())
+      const visible = () => visibleTodos(raw(), showDone())
       const doneCount = () => doneList().length
       const activeID = () => openList()[0]?.id
-      const activeIndex = () => {
-        const list = visible()
-        const index = list.findIndex((item: any) => !item?.done)
-        return index >= 0 ? index : 0
-      }
+      const activeIndex = () => activeTodoIndex(visible())
       const [traceTick, setTraceTick] = createSignal(0)
       const traceTimer = setInterval(() => setTraceTick((value) => value + 1), TRACE_TICK_MS)
       onCleanup(() => clearInterval(traceTimer))
