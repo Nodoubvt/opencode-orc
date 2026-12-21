@@ -252,6 +252,13 @@ const CHECKIN_TICK_MS = 15_000
 // Grace window for activity detection: bridges brief "not running" flickers
 // between tool calls during a live turn, then goes quiet when genuinely idle.
 const IDLE_GRACE_MS = 90_000
+// Idle check-in loop guard: a check-in note wakes the worker, whose quick
+// "Standing by" reply must NOT count as activity (or ORC pings again in 3 min
+// forever and burns tokens). `running` during this window after a note is
+// treated as the ping-back. After CHECKIN_IDLE_LIMIT reports with no real
+// worker movement, ORC goes dormant until the worker actually moves again.
+const CHECKIN_PINGBACK_IGNORE_MS = 60_000
+const CHECKIN_IDLE_LIMIT = 2
 
 // Worker evaluation: ORC scores the worker 1-100 every 15 minutes of active work.
 const SCORE_EVERY_MS = 15 * 60 * 1000
@@ -573,9 +580,13 @@ export default function setup(ctx: any) {
     const lastCorrection = new Map<string, { key: string; at: number }>()
     // Periodic check-ins: while an enabled session is running, post a brief status update
     // at least once every 3 minutes. State resets when the session goes idle.
-    const checkinState = new Map<string, { lastCheckin: number }>()
+    const checkinState = new Map<string, { lastCheckin: number; idleStreak: number; lastMoveAt: number }>()
     const checkinBusy = new Set<string>()
     const lastActiveAt = new Map<string, number>()
+    // Dormant sessions (too many idle check-ins): sessionID -> stoppedAt timestamp.
+    const dormant = new Map<string, number>()
+    // When ORC last posted a check-in note (to ignore the provoked reply as activity).
+    const lastCheckinPostedAt = new Map<string, number>()
     // Periodic worker evaluation (score 1-100 every 15 min of active work)
     const scoreLastAt = new Map<string, number>()
     const scoreBusy = new Set<string>()
@@ -592,6 +603,8 @@ export default function setup(ctx: any) {
       checkinState.clear()
       checkinBusy.clear()
       lastActiveAt.clear()
+      dormant.clear()
+      lastCheckinPostedAt.clear()
       scoreLastAt.clear()
       scoreBusy.clear()
       updateLive((draft: any) => {
@@ -854,48 +867,89 @@ export default function setup(ctx: any) {
       return ids
     }
 
-    // Activity = running status OR a message in the last 90s OR seen active
-    // within the last 90s (bridges brief "not running" flickers between tool calls).
-    const isSessionActive = (id: string, now: number): boolean => {
-      let running = false
-      try {
-        running = ctx.data.session.status(id) === "running"
-      } catch {}
-      let latestMsgAt = 0
+    // Real worker movement = a user message or an assistant step that used a tool.
+    const latestWorkerMoveAt = (id: string): number => {
+      let latest = 0
       try {
         for (const message of ctx.data.session.message.list(id) ?? []) {
+          const type = message?.type
+          let counts = type === "user"
+          if (!counts && type === "assistant" && Array.isArray(message?.content)) {
+            counts = message.content.some((part: any) => part?.type === "tool")
+          }
+          if (!counts) continue
           const created = Number(message?.time?.created ?? 0) || 0
           const completed = Number(message?.time?.completed ?? 0) || 0
           const t = Math.max(created, completed)
-          if (t > latestMsgAt) latestMsgAt = t
+          if (t > latest) latest = t
         }
       } catch {}
-      const recentlyMessaged = latestMsgAt > 0 && now - latestMsgAt < IDLE_GRACE_MS
-      if (running || recentlyMessaged) lastActiveAt.set(id, now)
-      return running || recentlyMessaged || now - (lastActiveAt.get(id) ?? 0) < IDLE_GRACE_MS
+      return latest
+    }
+
+    // Activity = real worker movement (user message / tool-using step) within the
+    // grace window, or genuinely running (not the quick "Standing by" reply that
+    // our own check-in note provokes right after posting). Synthetic notes and
+    // text-only acknowledgement replies never count as activity.
+    const isSessionActive = (id: string, now: number): boolean => {
+      const postedAt = lastCheckinPostedAt.get(id) ?? 0
+      let running = false
+      try {
+        running = ctx.data.session.status(id) === "running" && now - postedAt > CHECKIN_PINGBACK_IGNORE_MS
+      } catch {}
+      const movedAt = latestWorkerMoveAt(id)
+      const recentlyMoved = movedAt > 0 && now - movedAt < IDLE_GRACE_MS
+      if (running || recentlyMoved) lastActiveAt.set(id, now)
+      return running || recentlyMoved || now - (lastActiveAt.get(id) ?? 0) < IDLE_GRACE_MS
     }
 
     const nudgeTick = () => {
       if (!alive || !modelOf()) return
       const now = Date.now()
-      // Compromise: nudge ORC every 3 minutes ONLY while the session is actively
-      // working; stay silent when it is idle.
+      // Nudge ORC every 3 minutes ONLY while the worker is really active; stay
+      // silent when idle. Limit idle reports and then go dormant until the worker
+      // actually moves again, so check-in ping-pong can never burn tokens.
       for (const id of candidateSessionIDs()) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
-        if (!isSessionActive(id, now)) {
+        const movedAt = latestWorkerMoveAt(id)
+        // Dormant: stay silent until the worker genuinely moves again.
+        if (dormant.has(id)) {
+          if (movedAt > (dormant.get(id) ?? 0)) {
+            dormant.delete(id)
+            checkinState.set(id, { lastCheckin: now, idleStreak: 0, lastMoveAt: movedAt })
+          }
+          continue
+        }
+        const active = isSessionActive(id, now)
+        const state = checkinState.get(id)
+        if (!state) {
+          if (active) checkinState.set(id, { lastCheckin: now, idleStreak: 0, lastMoveAt: movedAt })
+          continue
+        }
+        const movedSinceLast = movedAt > state.lastMoveAt
+        if (movedSinceLast) {
+          state.lastMoveAt = movedAt
+          state.idleStreak = 0
+        }
+        if (!active) {
+          // Idle: drop the cadence; next real work burst starts fresh.
           checkinState.delete(id)
           continue
         }
-        const state = checkinState.get(id)
-        if (!state) {
-          checkinState.set(id, { lastCheckin: now })
-          continue
-        }
         if (now - state.lastCheckin < CHECKIN_EVERY_MS) continue
-        // A review/check-in is already in flight: try again on the next tick
-        // instead of losing this 3-minute slot.
+        // A review/check-in is already in flight: try again on the next tick.
         if (busy.has(id) || checkinBusy.has(id)) continue
+        if (!movedSinceLast) {
+          // Worker hasn't moved since the last report: an idle check-in.
+          state.idleStreak += 1
+          if (state.idleStreak > CHECKIN_IDLE_LIMIT) {
+            dormant.set(id, now)
+            checkinState.delete(id)
+            continue
+          }
+        }
         state.lastCheckin = now
+        lastCheckinPostedAt.set(id, now)
         void chimeIn(id)
       }
     }
