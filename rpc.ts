@@ -1,0 +1,89 @@
+import { Rpc } from "@opencode/plugin/rpc"
+
+const empty = { type: "object", additionalProperties: false } as const
+
+const item = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    sessionID: { type: "string" },
+    text: { type: "string" },
+    done: { type: "boolean" },
+    createdAt: { type: "number" },
+    completedAt: { type: "number" },
+  },
+  required: ["id", "sessionID", "text", "done", "createdAt"],
+  additionalProperties: false,
+} as const
+
+export const OrcTodos = Rpc.define({
+  id: "orc-todos",
+  methods: {
+    list: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { items: { type: "array", items: item } },
+        required: ["items"],
+        additionalProperties: false,
+      },
+    },
+    add: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, text: { type: "string" } },
+        required: ["sessionID", "text"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { item },
+        required: ["item"],
+        additionalProperties: false,
+      },
+    },
+    checkOff: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, id: { type: "string" }, text: { type: "string" } },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, item },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    enabled: {
+      input: empty,
+      output: {
+        type: "object",
+        properties: { enabled: { type: "boolean" } },
+        required: ["enabled"],
+        additionalProperties: false,
+      },
+    },
+    setEnabled: {
+      input: {
+        type: "object",
+        properties: { enabled: { type: "boolean" } },
+        required: ["enabled"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { enabled: { type: "boolean" } },
+        required: ["enabled"],
+        additionalProperties: false,
+      },
+    },
+  },
+  events: { changed: { schema: empty } },
+})

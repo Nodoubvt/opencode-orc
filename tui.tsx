@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createRoot, getOwner, runWithOwner } from "solid-js"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { OrcTodos } from "./rpc"
 
 // Orchestrator loader shell: owns /orcon and /orcoff. The supervisor implementation lives in
 // orchestrator.impl.tsx and is imported fresh on every load, so source edits take effect
@@ -24,6 +25,18 @@ export default Plugin.define({
       try {
         ctx.ui.toast.show({ message, variant })
       } catch {}
+    }
+
+    const setTodoMode = (enabled: boolean, label: string) => {
+      void (async () => {
+        try {
+          const orc = ctx.client.rpc(OrcTodos)
+          await orc.setEnabled({ enabled })
+          toast(label, "success")
+        } catch (error) {
+          toast(`ORC todo toggle failed: ${String(error)}`, "error")
+        }
+      })()
     }
 
     const teardown = () => {
@@ -132,6 +145,22 @@ export default Plugin.define({
           palette: true,
           slash: { name: "orcon" },
           run: () => void reload(),
+        },
+        {
+          id: "orchestrator.todo.on",
+          title: "Orchestrator: ORC takes control of TODOs",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orctodoon" },
+          run: () => setTodoMode(true, "ORC is now the only TODO owner — built-in todowrite disabled"),
+        },
+        {
+          id: "orchestrator.todo.off",
+          title: "Orchestrator: restore the built-in todo list",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orctodooff" },
+          run: () => setTodoMode(false, "Built-in todowrite restored — ORC todo list hidden"),
         },
       ],
       }

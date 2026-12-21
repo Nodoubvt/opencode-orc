@@ -22,12 +22,15 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 
 - `/orcon` — unload and reload the plugin from current source (code changes take effect immediately)
 - `/orcoff` — completely unload the plugin (listeners, badge, commands, state)
-- `/orcmodel [provider/model]` — pick the supervisor model; no argument opens the model picker
-- `/orccheck` — review this session right now
+- `/orcmodel [provider/model]` - pick the supervisor model; no argument opens the model picker
+- `/orcflush [all]` - flush ORC memory: clears review history, steer caps + dedupe, check-in timers and live badge counters. Add `all` to also reset the project memory files `.orcAgents.md` and `.orchistory` back to their bundled templates. Stored config (model, per-session `enabled` map, license) is kept.
+- `/orccheck` - review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
 - `/orcmsg <msg>` (alias `/om`) — send a message directly to the supervisor; its reply opens in a replyable popup so you can keep talking from the same modal (Esc or empty submit closes). Never injected into the Worker's transcript
 - `/orcchat` — open a private back-and-forth chat modal with the supervisor; each reply shows above the input, history is kept for the chat session, and nothing enters the transcript
 - `/orcstatus` — quick summary of the current state
+- `/orctodoon` — ORC takes sole control of TODOs: the built-in `todowrite` tool is removed and ORC's own list is shown in the right pane
+- `/orctodooff` — restore the built-in todo tool and hide ORC's list
 - `/regorc [token]` — enter your access token (removes the support nag); pass it inline (`/regorc xxx-xxx-xxx`) or run bare `/regorc` and paste it into the prompt
 - `/orchelp` — command list inside OpenCode
 
@@ -43,6 +46,17 @@ Talk to your supervisor directly without touching the Worker's transcript:
 - **`/orcchat`** — opens the same private chat modal with no first message needed.
 
 Each turn keeps the recent private chat history in the supervisor's prompt for context. The chat lives only in the dialog — ORC's replies are never injected into the session transcript. While ORC is thinking the prompt briefly closes and reopens with the latest reply.
+
+## ORC owns the TODO list
+
+ORC is the **only** one in charge of TODOs. Each session window gets its **own** list, appended to the normal right sidebar without replacing or reordering anything. Open items show `[ ]` and completed items show `[●]` with dimmed text; each task has its own timestamp line and a divider before the next task. The active (first open) task gets a lightweight white/grey trace that sweeps along its text, refreshed every 100 ms (`TRACE_TICK_MS` in `orchestrator.impl.tsx` — change to 10 ms if you want it faster). ORC mode is ON by default and persists across plugin/location reloads; a full service restart has not been separately tested.
+
+- The main AI must never use the built-in `todowrite` tool. It routes todo requests to ORC through the tools **`orcaddtodo`** (add an item) and **`orccheckofftodo`** (complete an item by id or text).
+- That rule is announced to the main AI at startup, on new sessions, and every 10 minutes as a session instruction entry.
+- ORC itself is told on every supervisor call that it is the sole todo owner. It can add/check off items by including an optional `"todo":{"add":[...],"checkOff":[...]}` object in its review verdict.
+- `/orctodoon` removes the built-in `todowrite` tool and shows ORC's list; `/orctodooff` restores the built-in tool and hides ORC's list. Tool removal/restoration was verified against the live tool registry. Whether the native right-pane panel disappears as well has not been verified, and the list is appended rather than overriding any UI.
+
+TUI source edits take effect with `/orcon`. Adding or changing the server part (`server.ts`, `rpc.ts`) requires `/reload` or `opencode service restart`.
 
 ## Project memory
 
@@ -61,7 +75,7 @@ ORC shows a small support bar for 20 seconds on load and then every 90 seconds u
 
 ## Find this plugin
 
-Search keywords: opencode plugin, opencode tui plugin, orchestrator, supervisor, agent watchdog, AI agent monitor, live badge, progress check-ins, private chat with supervisor, /orcchat, /om, project memory, .orcAgents.md, .orchistory, support nag.
+Search keywords: opencode plugin, opencode tui plugin, orchestrator, supervisor, agent watchdog, AI agent monitor, live badge, progress check-ins, private chat with supervisor, /orcchat, /om, project memory, .orcAgents.md, .orchistory, support nag, orc todo list, todo ownership, orctodoon, orctodooff, orcaddtodo, orccheckofftodo, per-session todos.
 
 ## Badge bar
 

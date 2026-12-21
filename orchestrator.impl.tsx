@@ -4,6 +4,7 @@ import { RGBA } from "@opentui/core"
 import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { OrcTodos } from "./rpc"
 
 // Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
 
@@ -43,6 +44,10 @@ const STOP_RGBA = RGBA.fromHex("#f87171")
 const DIM_RGBA = RGBA.fromHex("#71717a")
 const INK_RGBA = RGBA.fromHex("#1c1917")
 const HILITE_RGBA = RGBA.fromHex("#fbbf24")
+const WHITE_RGBA = RGBA.fromHex("#fafafa")
+// Animated trace refresh for the active todo. 10ms would redraw far too often;
+// change this one value if you want a faster/slower sweep.
+const TRACE_TICK_MS = 100
 const SUPPORT_URL = "https://buymeacoffee.com/ronilividt/e/611068"
 const CADENCE_MS = 90 * 1000
 const FLASH_MS = 20 * 1000
@@ -138,16 +143,21 @@ function parseVerdict(raw: string): {
   severity: number
   message: string
   note: string
+  todo: { add: string[]; checkOff: string[] }
 } {
   const parsed = firstJson(raw) as any
-  const verdict = parsed?.verdict
   const note = typeof parsed?.note === "string" ? parsed.note.trim() : ""
+  const todo = {
+    add: Array.isArray(parsed?.todo?.add) ? parsed.todo.add.slice(0, 3).map((v: unknown) => clip(v, 200)).filter(Boolean) : [],
+    checkOff: Array.isArray(parsed?.todo?.checkOff) ? parsed.todo.checkOff.slice(0, 5).map((v: unknown) => clip(v, 200)).filter(Boolean) : [],
+  }
+  const verdict = parsed?.verdict
   if (verdict !== "ok" && verdict !== "steer" && verdict !== "stop")
-    return { verdict: "ok", severity: 1, message: "", note }
+    return { verdict: "ok", severity: 1, message: "", note, todo }
   const severity = Math.min(3, Math.max(1, Number(parsed?.severity) || 1))
   const message = typeof parsed?.message === "string" ? parsed.message.trim() : ""
-  if (verdict !== "ok" && !message) return { verdict: "ok", severity: 1, message: "", note }
-  return { verdict, severity, message, note }
+  if (verdict !== "ok" && !message) return { verdict: "ok", severity: 1, message: "", note, todo }
+  return { verdict, severity, message, note, todo }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -171,12 +181,20 @@ const SUPERVISOR_RULES = [
   "",
   "Watch closely for: repeating a failed approach or looping; ignoring error output; claiming success or completion without evidence (no test, build, file read, or check actually run); skipping verification after a change; obvious mistakes, typos, or broken logic in the edit; contradicting or ignoring explicit user instructions or constraints; drifting from or only partially answering what the user actually asked; leaving promised work undone; destructive or irreversible actions without verification; secrets printed or committed; scope creep; hallucinated file contents or command results; stalling or going in circles.",
   "",
+  "You are the ONLY one in charge of TODOs. There is no other todo authority. The main AI must never use todowrite; it routes every todo request to you through orcaddtodo / orccheckofftodo. You own the right-pane todo list: decide what belongs on it and check items off only when the work is actually verified as done.",
+  "",
   "Reply with ONLY a JSON object, no markdown, no prose:",
-  '{"verdict":"ok"|"steer"|"stop","severity":1,"message":"what is wrong and what to do instead; empty when verdict is ok","note":"one short sentence describing the latest state of the work, in plain language"}',
+  '{"verdict":"ok"|"steer"|"stop","severity":1,"message":"what is wrong and what to do instead; empty when verdict is ok","note":"one short sentence describing the latest state of the work, in plain language","todo":{"add":["short imperative item"],"checkOff":["id or exact item text"]}}',
   "",
   'Rules: when you notice a real issue — even a small one about correctness, completeness, verification, or following what the user asked — speak up instead of letting it slide. Use "steer" with a short, concrete next step (e.g. "run the test suite before claiming the fix works"; "the user asked for X, not Y"). Keep messages specific and non-repetitive. Reserve "ok" for turns that are genuinely on track. Do not nitpick harmless style preferences. Never use steer for status updates, encouragement, or recaps. Use "stop" only for a clearly wrong, destructive or hopeless path; severity 1-3 (3 = urgent). When verdict is "ok", message must be "".',
   'The "note" is private (never shown to the agent): one plain sentence (max 20 words) describing what is happening now, used only when the user asks for a manual check. Never write filler like "everything is fine".',
+  'The "todo" object is optional and is how you manage the list: "add" takes at most 3 short imperative items, "checkOff" takes at most 5 ids or exact item texts of work that is actually complete. Never re-add an item that is already open. Omit "todo" entirely when nothing changes.',
 ].join("\n")
+
+// Injected into every supervisor prompt (review, report, direct chat, check-in)
+// so ORC always knows it is the sole todo authority.
+const ORC_TODO_OWNER_RULE =
+  "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo. You own the right-pane todo list and decide what is tracked and when items are complete."
 
 const REPORT_RULES = [
   "You are the Orchestrator writing a status report on an AI coding agent's session. Base it only on the transcript below; never invent work you cannot see.",
@@ -333,7 +351,7 @@ export default function setup(ctx: any) {
         blocks.push(
           `PROJECT ORC MEMORY (.orchistory) — carry-over context; every IMPORTANT: entry must be honored and watched:\n${orcFiles.history.slice(0, 10000)}`,
         )
-      return blocks.join("\n\n")
+      return [ORC_TODO_OWNER_RULE, ...blocks].join("\n\n")
     }
 
     const [cfg, updateCfg] = ctx.storage.store("config", {
@@ -351,6 +369,89 @@ export default function setup(ctx: any) {
       initial: { key: null as string | null },
     })
     const [flash, setFlash] = ctx.storage.memory("pulse", { initial: { show: false } })
+
+    // ORC-owned todo list: server part + RPC. The block is APPENDED to the
+    // right sidebar; it never replaces, hides, or reorders existing content.
+    let orcTodos: any = null
+    try {
+      orcTodos = ctx.client.rpc(OrcTodos)
+    } catch (error) {
+      console.warn("[orchestrator] todo RPC unavailable:", error)
+    }
+    const [todoItems, setTodoItems] = createSignal<any[]>([])
+    const [todoEnabled, setTodoEnabled] = createSignal(true)
+    const todoSessionID = (): string => {
+      try {
+        return String(ctx.ui.router.current()?.sessionID ?? "")
+      } catch {
+        return ""
+      }
+    }
+    const refreshTodos = async (sessionID?: string) => {
+      if (!orcTodos) return
+      const sid = sessionID ?? todoSessionID()
+      if (!sid) {
+        setTodoItems([])
+        return
+      }
+      try {
+        const result: any = await orcTodos.list({ sessionID: sid })
+        setTodoItems(Array.isArray(result?.items) ? result.items : [])
+      } catch {}
+    }
+    const syncTodoMode = async () => {
+      if (!orcTodos) return
+      try {
+        const result: any = await orcTodos.enabled({})
+        setTodoEnabled(result?.enabled !== false)
+      } catch {}
+    }
+    let todoSlot: (() => void) | undefined
+    let todoUnsub: (() => void) | undefined
+    let todoViewApplied: boolean | undefined
+    const applyTodoView = (enabled: boolean) => {
+      if (todoViewApplied === enabled) return
+      todoViewApplied = enabled
+      if (typeof todoSlot === "function") {
+        try {
+          todoSlot()
+        } catch {}
+        todoSlot = undefined
+      }
+      if (!enabled) return
+      try {
+        todoSlot = ctx.ui.slot({
+          append: "sidebar.content",
+          render: (input: any) => <OrcTodoSidebar items={todoItems()} sessionID={String(input?.sessionID ?? todoSessionID())} />,
+        })
+      } catch (error) {
+        console.warn("[orchestrator] todo sidebar slot failed:", error)
+      }
+    }
+    const applyTodoOps = async (ops: { add?: string[]; checkOff?: string[] } | undefined, sessionID: string) => {
+      if (!ops || !orcTodos || !todoEnabled() || !sessionID) return
+      try {
+        for (const text of ops.add ?? []) await orcTodos.add({ sessionID, text })
+        for (const value of ops.checkOff ?? []) await orcTodos.checkOff({ sessionID, text: value })
+      } catch (error) {
+        console.warn("[orchestrator] todo ops failed:", error)
+      }
+    }
+    void refreshTodos()
+    void syncTodoMode().then(() => applyTodoView(todoEnabled()))
+    if (orcTodos) {
+      try {
+        todoUnsub = orcTodos.events.on("changed", () => {
+          void refreshTodos()
+          void syncTodoMode().then(() => applyTodoView(todoEnabled()))
+        })
+      } catch {}
+    }
+    const todoRefreshTimer = setInterval(() => {
+      void refreshTodos()
+      void syncTodoMode().then(() => applyTodoView(todoEnabled()))
+    }, 5000)
+
     let hideTimer: ReturnType<typeof setTimeout> | undefined
     // Reactive timestamp of the next nag pulse, read by the live countdown ticker.
     const [nextPulseAt, setNextPulseAt] = createSignal(0)
@@ -382,6 +483,41 @@ export default function setup(ctx: any) {
     // at least once every 3 minutes. State resets when the session goes idle.
     const checkinState = new Map<string, { runningSince: number; lastCheckin: number }>()
     const checkinBusy = new Set<string>()
+
+    // /orcflush: reset every piece of ORC runtime memory (review dedupe, steer caps,
+    // check-in timers, live badge counters). With "all", also reset the project memory
+    // files (.orcAgents.md and .orchistory) back to their bundled templates.
+    const flushMemory = (opts: { all?: boolean } = {}): { cleared: string[]; error?: string } => {
+      reviewed.clear()
+      busy.clear()
+      steerTimes.clear()
+      lastAction.clear()
+      lastCorrection.clear()
+      checkinState.clear()
+      checkinBusy.clear()
+      updateLive((draft: any) => {
+        draft.bySession = {}
+        draft.reviews = 0
+        draft.interventions = 0
+      })
+      const cleared = ["review history", "steer caps + dedupe", "check-in timers", "live counters"]
+      let error: string | undefined
+      if (opts.all) {
+        try {
+          const dir = currentProjectDir()
+          writeFileSync(path.join(dir, ".orcAgents.md"), templateText("orcAgents.template.md", "# ORC Agent Rules\n"))
+          writeFileSync(
+            path.join(dir, ".orchistory"),
+            templateText("orchistory.template.md", "# ORC History - persistent memory\n\n## Important notes (watch these)\n- (none yet)\n\n## Session log\n"),
+          )
+          cleared.push("project memory reset (.orcAgents.md, .orchistory)")
+        } catch (e) {
+          error = String((e as any)?.message ?? e)
+        }
+      }
+      orcFiles = loadOrcFiles()
+      return { cleared, error }
+    }
 
     const toast = (message: string, variant: "info" | "success" | "warning" | "error" = "info") => {
       try {
@@ -665,6 +801,9 @@ export default function setup(ctx: any) {
           const raw = await askSupervisor(model, prompt)
           if (!alive) return
           const verdict = parseVerdict(raw)
+          // ORC is the sole todo owner: apply any add/checkOff operations it
+          // emitted, even when the verdict itself is "ok".
+          await applyTodoOps(verdict.todo, sessionID)
           const at = Date.now()
           updateLive((draft: any) => {
             draft.reviews += 1
@@ -953,14 +1092,19 @@ export default function setup(ctx: any) {
         message: [
           "/orcon — reload the plugin from source (code changes take effect)",
           "/orcoff — completely unload the plugin",
-          "/orcmodel [provider/model] — pick the supervisor model (own login); no argument opens the picker",
-          "/orccheck — review this session right now",
+          "/orcmodel [provider/model] - pick the supervisor model (own login); no argument opens the picker",
+          "/orcflush [all] - flush ORC memory (review history, steer caps, check-in timers, live counters; 'all' also resets .orcAgents.md and .orchistory to templates)",
+          "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
           "/orcstatus — summary of the current state",
+          "/orctodoon — ORC takes sole control of TODOs (hides built-in todowrite, shows ORC list in right pane)",
+          "/orctodooff — restore the built-in todo tool and hide ORC's list",
           "/regorc — enter your access token",
           "/orchelp — this help",
+          "",
+          "ORC is the ONLY one in charge of TODOs. The main AI must route todo requests through orcaddtodo / orccheckofftodo, never the built-in todowrite.",
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
         ].join("\n"),
@@ -992,6 +1136,23 @@ export default function setup(ctx: any) {
               if (!alive) return
               toast(`Orchestrator model → ${ref.providerID}/${ref.id} (${ref.label ?? ref.id})`, "success")
             })()
+          },
+        },
+        {
+          id: "orchestrator.flush",
+          title: "Orchestrator: flush memory",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcflush", arguments: true },
+          run: (input?: string) => {
+            const arg = (input ?? "").replace(/^\/?orcflush\s*/i, "").trim().toLowerCase()
+            const all = arg === "all" || arg === "--all" || arg === "hard"
+            const result = flushMemory({ all })
+            if (result.error) {
+              toast(`ORC memory flushed (${result.cleared.join(", ")}) - project memory error: ${result.error}`, "warning")
+              return
+            }
+            toast(`ORC memory flushed - ${result.cleared.join(", ")}`, "success")
           },
         },
         {
@@ -1130,6 +1291,57 @@ export default function setup(ctx: any) {
           },
         },
         {
+          id: "orchestrator.todo.on",
+          title: "Orchestrator: ORC takes control of TODOs",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orctodoon" },
+          run: () => {
+            if (!orcTodos) {
+              toast("ORC todo server part is not available", "warning")
+              return
+            }
+            void (async () => {
+              try {
+                await orcTodos.setEnabled({ enabled: true })
+                if (!alive) return
+                setTodoEnabled(true)
+                applyTodoView(true)
+                await refreshTodos()
+                toast("ORC is now the only TODO owner — built-in todowrite disabled", "success")
+              } catch (error) {
+                if (!alive) return
+                toast(`Could not enable ORC todos: ${String(error)}`, "error")
+              }
+            })()
+          },
+        },
+        {
+          id: "orchestrator.todo.off",
+          title: "Orchestrator: restore the built-in todo list",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orctodooff" },
+          run: () => {
+            if (!orcTodos) {
+              toast("ORC todo server part is not available", "warning")
+              return
+            }
+            void (async () => {
+              try {
+                await orcTodos.setEnabled({ enabled: false })
+                if (!alive) return
+                setTodoEnabled(false)
+                applyTodoView(false)
+                toast("Built-in todowrite restored — ORC todo list hidden", "success")
+              } catch (error) {
+                if (!alive) return
+                toast(`Could not disable ORC todos: ${String(error)}`, "error")
+              }
+            })()
+          },
+        },
+        {
           id: "orchestrator.help",
           title: "Orchestrator: help",
           group: "Orchestrator",
@@ -1264,6 +1476,71 @@ export default function setup(ctx: any) {
       )
     }
 
+    // ORC's authoritative todo list. Appended to the right sidebar: the
+    // original layout is untouched and the block falls where the host places it.
+    function OrcTodoSidebar(props: { items: any[]; sessionID?: string }) {
+      const ago = (at?: number): string => {
+        if (!at) return ""
+        const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000))
+        if (seconds < 60) return `${seconds}s`
+        const minutes = Math.floor(seconds / 60)
+        if (minutes < 60) return `${minutes}m`
+        const hours = Math.floor(minutes / 60)
+        if (hours < 24) return `${hours}h`
+        return `${Math.floor(hours / 24)}d`
+      }
+      const rows = () => (props.items ?? []).slice(-12)
+      const extra = () => Math.max(0, (props.items?.length ?? 0) - rows().length)
+      const doneCount = () => (props.items ?? []).filter((item: any) => item?.done).length
+      const activeID = () => (props.items ?? []).find((item: any) => !item?.done)?.id
+      const [traceTick, setTraceTick] = createSignal(0)
+      const traceTimer = setInterval(() => setTraceTick((value) => value + 1), TRACE_TICK_MS)
+      onCleanup(() => clearInterval(traceTimer))
+      return (
+        <box flexDirection="column">
+          <text>
+            <span style={{ fg: ORC_RGBA, bold: true }}>{` ⚑ ORC TODO `}</span>
+            <span style={{ fg: OK_RGBA }}>{`${doneCount()}/${props.items?.length ?? 0}`}</span>
+            <span style={{ fg: DIM_RGBA }}>{` · this session only`}</span>
+          </text>
+          <box height={1} width="100%" />
+          {rows().map((item: any) => {
+            const label = clip(item?.text, 48)
+            return (
+              <box flexDirection="column">
+                <text>
+                  <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
+                  <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${label}`}</span>
+                </text>
+                {item?.id === activeID() ? (
+                  <text>
+                    <span style={{ fg: DIM_RGBA }}>{`     ${"─".repeat(traceTick() % Math.max(1, Math.max(6, Math.min(label.length, 60)) - 3))}`}</span>
+                    <span style={{ fg: WHITE_RGBA }}>{`───`}</span>
+                    <span style={{ fg: DIM_RGBA }}>
+                      {`${"─".repeat(Math.max(0, Math.max(6, Math.min(label.length, 60)) - (traceTick() % Math.max(1, Math.max(6, Math.min(label.length, 60)) - 3)) - 3))}`}
+                    </span>
+                  </text>
+                ) : null}
+                <text>
+                  <span style={{ fg: DIM_RGBA }}>
+                    {`     ${item?.done ? "completed" : "added"} ${ago(item?.done ? item?.completedAt : item?.createdAt)}`}
+                  </span>
+                </text>
+                <text>
+                  <span style={{ fg: DIM_RGBA }}>{`   ────────────────────────`}</span>
+                </text>
+              </box>
+            )
+          })}
+          {extra() > 0 ? (
+            <text>
+              <span style={{ fg: DIM_RGBA }}>{`   +${extra()} more`}</span>
+            </text>
+          ) : null}
+        </box>
+      )
+    }
+
     const removeSlot = ctx.ui.slot({
       prepend: "session.composer.top",
       render: (input: any) => <Badge sessionID={input.sessionID} />,
@@ -1287,6 +1564,17 @@ export default function setup(ctx: any) {
       alive = false
       clearInterval(checkinTimer)
       clearInterval(pulseTimer)
+      clearInterval(todoRefreshTimer)
+      if (typeof todoUnsub === "function") {
+        try {
+          todoUnsub()
+        } catch {}
+      }
+      if (typeof todoSlot === "function") {
+        try {
+          todoSlot()
+        } catch {}
+      }
       if (hideTimer) clearTimeout(hideTimer)
       offs.forEach((off) => {
         try {
