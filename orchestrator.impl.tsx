@@ -1516,24 +1516,37 @@ export default function setup(ctx: any) {
       const viewHeight = () => Math.min(Math.max(totalLines(), 1), TODO_VIEW_ROWS)
 
       let scroller: any
+      let scrollWarned = false
+      const warnScroll = (stage: string, error: unknown) => {
+        if (scrollWarned) return
+        scrollWarned = true
+        console.warn(`[orchestrator] todo auto-scroll ${stage} failed:`, String(error))
+      }
       const itemDomID = (item: any) => `orc-todo-${item?.id ?? ""}`
       const applyScroll = () => {
+        if (!scroller) return
+        const list = all()
+        if (!list.length) return
+        const index = Math.max(0, Math.min(activeIndex(), list.length - 1))
+        const active = list[index]
+        // OpenTUI: scrollChildIntoView(idOrRenderable, { align: "start" | "end", inset })
         try {
-          if (!scroller) return
-          const list = all()
-          if (!list.length) return
-          const index = Math.max(0, Math.min(activeIndex(), list.length - 1))
-          const active = list[index]
           if (active && typeof scroller.scrollChildIntoView === "function") {
             scroller.scrollChildIntoView(itemDomID(active), { align: "start" })
             return
           }
-          // Fallback for older OpenTUI builds without scrollChildIntoView.
+        } catch (error) {
+          warnScroll("scrollChildIntoView", error)
+        }
+        // Fallback: computed line offset via the documented scrollTop property.
+        try {
           let offset = 0
           for (let i = 0; i < index; i++) offset += itemLines(list[i])
           const max = Math.max(0, totalLines() - viewHeight())
           scroller.scrollTop = Math.max(0, Math.min(offset, max))
-        } catch {}
+        } catch (error) {
+          warnScroll("scrollTop fallback", error)
+        }
       }
       const scrollSig = () =>
         all()
