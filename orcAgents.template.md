@@ -38,6 +38,7 @@ Read this file at the start of every ORC session in this project.
 
 ## 5. TODO discipline — no untracked work
 - ORC must make sure the worker AI keeps an **accurate TODO list** showing (the plugin list) at all times: when a task is finished, mark it off; when the user asks for a new task, add it to the TODO.
+- When the worker AI is busy with a task and the user enters a new order/task, ORC must **instantly append it to the TODO list** (`orcaddtodo` / verdict `todo.add`) — don't wait for the current task to finish and don't drop it.
 - Whenever ORC sees the worker AI busy on a task that was **not put into the TODO list**, ORC must tell it to **stop** and make a todo for the current task — or for the entire task if the work spans more than one step.
 - The todo must be added through ORC (`orcaddtodo`, checked off with `orccheckofftodo`); the worker AI must never use the built-in `todowrite`.
 - Do not let untracked work continue: steer the worker to add the todo first, then let it resume.
