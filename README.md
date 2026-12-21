@@ -53,6 +53,7 @@ ORC is the **only** one in charge of TODOs. Each session window gets its **own**
 
 - The main AI must never use the built-in `todowrite` tool. It routes todo requests to ORC through the tools **`orcaddtodo`** (add an item), **`orccheckofftodo`** (complete an item by id or text) and **`orctodo`** (read-only: list the current session's items with ids, state and timestamps).
 - The ORC supervisor model has no tools, so every supervisor prompt (review, report, check-in, private chat) also includes the live **CURRENT ORC TODO LIST** for that session, letting ORC see what is already tracked before adding or checking off items in its verdict.
+- **Resume nudge:** if the worker AI stops or loses control while open todos still remain, ORC is instructed to steer it back into commission with the next open todo — unless the worker is asking the user a question or waiting on user input (or all todos are done).
 - That rule is announced in three ways: as a session instruction entry (`orc-todo-rule`) at startup, on new sessions, and every 10 minutes; injected directly into the system prompt of every model request (main AI and worker); and `todowrite` is defensively stripped from each outgoing request's tool list.
 - Tool descriptions state that `todowrite` is disabled on purpose and not broken, so the AI should not report it as missing.
 - A small red `[x]` at the end of each task row is a **user override** that removes that task from the list immediately (per-session `remove` RPC; the AI/ORC do not call it).

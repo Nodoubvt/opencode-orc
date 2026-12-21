@@ -183,6 +183,7 @@ const SUPERVISOR_RULES = [
   "Watch closely for: repeating a failed approach or looping; ignoring error output; claiming success or completion without evidence (no test, build, file read, or check actually run); skipping verification after a change; obvious mistakes, typos, or broken logic in the edit; contradicting or ignoring explicit user instructions or constraints; drifting from or only partially answering what the user actually asked; leaving promised work undone; destructive or irreversible actions without verification; secrets printed or committed; scope creep; hallucinated file contents or command results; stalling or going in circles.",
   "",
   "You are the ONLY one in charge of TODOs. There is no other todo authority. The main AI must never use todowrite; it routes every todo request to you through orcaddtodo / orccheckofftodo. You own the right-pane todo list: decide what belongs on it and check items off only when the work is actually verified as done.",
+  'If the worker AI stops or loses control while open ORC todo items still remain, and it is NOT asking the user a question, nudge it back into commission: use "steer" to tell it to continue with the next open todo. Do not nudge when it is waiting on a question for the user, or when all todos are done.',
   "",
   "Reply with ONLY a JSON object, no markdown, no prose:",
   '{"verdict":"ok"|"steer"|"stop","severity":1,"message":"what is wrong and what to do instead; empty when verdict is ok","note":"one short sentence describing the latest state of the work, in plain language","todo":{"add":["short imperative item"],"checkOff":["id or exact item text"]}}',
@@ -196,7 +197,8 @@ const SUPERVISOR_RULES = [
 // so ORC always knows it is the sole todo authority.
 const ORC_TODO_OWNER_RULE =
   "ORC TODO OWNERSHIP: You are the ONLY one in charge of TODOs in this session. The main AI must never use todowrite; it routes todo requests to you through orcaddtodo / orccheckofftodo, and can read the list with orctodo. You own the right-pane todo list and decide what is tracked and when items are complete. When ORC todo mode is on, the prompt includes the CURRENT ORC TODO LIST below — treat it as the live list. " +
-  "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue."
+  "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue. " +
+  "RESUME NUDGE: Whenever the worker AI stops, goes idle, or loses control while open TODO items still remain in the CURRENT ORC TODO LIST, nudge it back into commission — steer it to continue with the next open todo — unless the worker is asking the user a question or waiting on user input. Never nudge when all todos are done or only the user's answer is needed."
 
 const REPORT_RULES = [
   "You are the Orchestrator writing a status report on an AI coding agent's session. Base it only on the transcript below; never invent work you cannot see.",

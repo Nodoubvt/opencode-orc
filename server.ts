@@ -24,6 +24,7 @@ const ORC_TODO_RULE = [
   "The built-in todo tool (`todowrite`) is DISABLED on purpose while ORC mode is on. It is NOT broken — do not call it and do not tell the user it is broken.",
   "To see what is already on the list, call `orctodo` (read-only). To add a todo, call `orcaddtodo` with the task text. To mark a todo complete, call `orccheckofftodo` with its id or exact text.",
   "The list lives in this session's right sidebar under ORC TODO. Check items off as soon as the work is verified done.",
+  "If you stop or lose control while open ORC todos still remain and you are not asking the user a question, ORC will nudge you back into commission to continue with the next open todo. If you need a decision or answer from the user, ask your question clearly — ORC will not nudge while a user question is pending.",
 ].join(" ")
 
 function ago(at?: number): string {
