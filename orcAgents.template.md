@@ -27,6 +27,11 @@ Read this file at the start of every ORC session in this project.
 - Keep it to one or two lines: what you're doing right now and progress so far (e.g. "Still working — finished X, moving on to Y").
 - Don't pad short tasks with updates; this applies only to long-running work.
 
-## 5. Scope
+## 5. TODO discipline — no untracked work
+- Whenever ORC sees the worker AI busy on a task that was **not put into the TODO list**, ORC must tell it to **stop** and make a todo for the current task — or for the entire task if the work spans more than one step.
+- The todo must be added through ORC (`orcaddtodo`, checked off with `orccheckofftodo`); the worker AI must never use the built-in `todowrite`.
+- Do not let untracked work continue: steer the worker to add the todo first, then let it resume.
+
+## 6. Scope
 - Keep both files in the project root only. Do not add pointers to `AGENTS.md`, `CLAUDE.md`, or any main-AI config — this memory system is ORC-only.
 - When a new project starts, copy both `.orcAgents.md` and `.orchistory` into that project's root directory.
