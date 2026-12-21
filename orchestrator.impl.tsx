@@ -1034,18 +1034,31 @@ export default function setup(ctx: any) {
       }
     }
 
+    const firstScoreDone = new Set<string>()
     const scoreTick = () => {
       if (!alive || !modelOf()) return
       const now = Date.now()
       for (const id of candidateSessionIDs()) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
-        // scoreCadence: first active tick scores immediately; after that it waits
-        // 15 min wall-clock. Idle ticks never evaluate and never reset the timer.
+        const last = scoreLastAt.get(id)
+        let hasTranscript = false
+        try {
+          hasTranscript = (ctx.data.session.message.list(id) ?? []).length > 0
+        } catch {}
+        // On a fresh plugin load, evaluate the open session once right away if it
+        // has any transcript. Waiting for "activity" was unreliable (short work
+        // bursts never lined up with a free 15s tick) and left the score at
+        // "not run yet" indefinitely. After that first score, use the tested
+        // scoreCadence: 15 min wall-clock, evaluated only while active (idle
+        // never resets the timer, and idle never burns tokens).
+        const bootScore = last === undefined && !firstScoreDone.has(id) && hasTranscript
         const active = isSessionActive(id, now)
-        const decision = scoreCadence({ last: scoreLastAt.get(id), now, active, intervalMs: SCORE_EVERY_MS })
+        if (!active && !bootScore) continue
+        const decision = scoreCadence({ last, now, active: true, intervalMs: SCORE_EVERY_MS })
         if (!decision.evaluate) continue
         if (busy.has(id) || checkinBusy.has(id) || scoreBusy.has(id)) continue
         scoreLastAt.set(id, decision.last ?? now)
+        firstScoreDone.add(id)
         void evaluateWorker(id)
       }
     }
