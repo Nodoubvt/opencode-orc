@@ -59,10 +59,20 @@ export default Plugin.define({
         generation++
         const at = generation
         try {
-          // Bun keeps ESM modules in require.cache too; dropping the entry makes the
-          // plain file-URL import below evaluate the current bytes on disk.
+          // Bun keeps ESM modules in require.cache too. Clear the WHOLE plugin
+          // directory (impl + helper modules like todo-order.ts / rpc.ts), not just
+          // orchestrator.impl.tsx, so a reload never mixes a fresh impl with a stale
+          // cached helper ("Export named 'scoreCadence' not found in module ...").
           try {
-            delete require.cache[implPath]
+            const dir = fileURLToPath(new URL("./", import.meta.url)).replace(/\\/g, "/").toLowerCase()
+            for (const key of Object.keys(require.cache)) {
+              const normalized = String(key).replace(/\\/g, "/").toLowerCase()
+              if (normalized.startsWith(dir)) {
+                try {
+                  delete require.cache[key]
+                } catch {}
+              }
+            }
           } catch {}
           const impl = await import(pathToFileURL(implPath).href)
           if (generation !== at) return

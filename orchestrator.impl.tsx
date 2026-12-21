@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { OrcTodos } from "./rpc"
-import { activeTodoIndex, doneTodos, openTodos, scoreCadence, visibleTodos } from "./todo-order"
+import { activeTodoIndex, doneTodos, openTodos, visibleTodos } from "./todo-order"
+import { scoreCadence } from "./todo-cadence"
 
 // Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
 
