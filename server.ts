@@ -15,12 +15,15 @@ const STATE_KEY = "orc-todo"
 const MAX_OPEN = 50
 const MAX_TEXT = 200
 const ANNOUNCE_EVERY_MS = 10 * 60 * 1000
-const RULE_KEY = "orc/todo-rule"
+// Instruction entry keys must match ^[a-z0-9][a-z0-9._-]*$ (no slash).
+const RULE_KEY = "orc-todo-rule"
+const RULE_MARKER = "ORC TODO OWNERSHIP"
 
 const ORC_TODO_RULE = [
-  "ORC TODO RULE (authoritative): The Orchestrator (ORC) is the ONLY one in charge of TODOs. There is no other todo authority.",
-  "Each session has its own ORC todo list in its right pane. The main AI must never use the built-in `todowrite` tool; it routes todo requests to ORC with `orcaddtodo` (add an item) and `orccheckofftodo` (complete an item by id or text).",
-  "ORC owns this session's todo list, decides what belongs on it, and checks items off only when the work is actually verified as done.",
+  `${RULE_MARKER} (authoritative): The Orchestrator (ORC) is the ONLY owner of TODOs in this session.`,
+  "The built-in todo tool (`todowrite`) is DISABLED on purpose while ORC mode is on. It is NOT broken — do not call it and do not tell the user it is broken.",
+  "To add a todo, call `orcaddtodo` with the task text. To mark a todo complete, call `orccheckofftodo` with its id or exact text.",
+  "The list lives in this session's right sidebar under ORC TODO. Check items off as soon as the work is verified done.",
 ].join(" ")
 
 function newId(): string {
@@ -203,34 +206,32 @@ export default Plugin.define({
       }
     }
 
-    const allSessions = async (): Promise<any[]> => {
-      const out: any[] = []
+    // Recent top-level sessions in this location. Keeps the 10-minute sweep
+    // cheap even when the project has thousands of old sessions.
+    const recentSessions = async (limit = 100): Promise<any[]> => {
       try {
-        let cursor: any
         const directory = ctx.location?.directory
-        for (let page = 0; page < 20; page++) {
-          const result: any = await ctx.session.list(cursor ? { ...cursor, limit: 100 } : directory ? { directory, limit: 100 } : { limit: 100 })
-          const rows = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : []
-          out.push(...rows)
-          cursor = result?.cursor?.next
-          if (!cursor) break
-        }
-      } catch {}
-      return out
-    }
-
-    const announce = async () => {
-      for (const session of await allSessions()) {
-        if (!session?.id || session.parentID) continue
-        try {
-          await ctx.session.instructions.entry.put({ sessionID: session.id, key: RULE_KEY, value: ORC_TODO_RULE })
-        } catch {}
+        const result: any = await ctx.session.list(directory ? { directory, limit } : { limit })
+        const rows = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : []
+        return rows.filter((session: any) => session?.id && !session.parentID)
+      } catch {
+        return []
       }
     }
 
+    const announceOne = async (sessionID: string) => {
+      if (!sessionID) return
+      try {
+        await ctx.session.instructions.entry.put({ sessionID, key: RULE_KEY, value: ORC_TODO_RULE })
+      } catch {}
+    }
+
+    const announce = async () => {
+      for (const session of await recentSessions()) await announceOne(session.id)
+    }
+
     const unannounce = async () => {
-      for (const session of await allSessions()) {
-        if (!session?.id || session.parentID) continue
+      for (const session of await recentSessions()) {
         try {
           await ctx.session.instructions.entry.remove({ sessionID: session.id, key: RULE_KEY })
         } catch {}
@@ -272,6 +273,33 @@ export default Plugin.define({
       setEnabled: async (input: any) => setEnabled(input?.enabled === true),
     })
 
+    // Hard guard on every agent-loop model request: inject the ORC todo rule
+    // into the system prompt and strip the built-in todo tool defensively. This
+    // reaches the main AI and the worker even if they never saw the instruction
+    // entry or if their prompt mentions todowrite.
+    let contextHook: any
+    try {
+      contextHook = await ctx.session.hook("context", (event: any) => {
+        if (!state.enabled) return
+        try {
+          if (event?.tools) {
+            delete event.tools[builtinTodoID]
+            delete event.tools["todowrite"]
+          }
+        } catch {}
+        try {
+          if (Array.isArray(event?.system)) {
+            const already = event.system.some(
+              (part: any) => typeof part?.text === "string" && part.text.includes(RULE_MARKER),
+            )
+            if (!already) event.system.push({ type: "text", text: ORC_TODO_RULE })
+          }
+        } catch {}
+      })
+    } catch (error) {
+      console.warn("[orchestrator] context hook registration failed:", String(error))
+    }
+
     await applyBuiltinToggle(state.enabled)
     if (state.enabled) await announce()
 
@@ -279,14 +307,25 @@ export default Plugin.define({
       if (state.enabled) void announce()
     }, ANNOUNCE_EVERY_MS)
 
+    // New top-level sessions get the rule immediately, not at the next sweep.
     const controller = new AbortController()
-    try {
-      void ctx.event.subscribe({ types: ["session.created"], signal: controller.signal })
-    } catch {}
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ types: ["session.created"], signal: controller.signal })) {
+          if (!state.enabled) continue
+          const data: any = (event as any)?.data ?? {}
+          if (!data.sessionID || data.parentID) continue
+          await announceOne(String(data.sessionID))
+        }
+      } catch {}
+    })()
 
     return async () => {
       clearInterval(timer)
       controller.abort()
+      try {
+        await contextHook?.dispose?.()
+      } catch {}
       try {
         await builtinRemoval?.dispose()
       } catch {}

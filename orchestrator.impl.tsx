@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { createSignal, onCleanup } from "solid-js"
+import { createEffect, createSignal, onCleanup } from "solid-js"
 import { RGBA } from "@opentui/core"
 import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -1478,6 +1478,9 @@ export default function setup(ctx: any) {
 
     // ORC's authoritative todo list. Appended to the right sidebar: the
     // original layout is untouched and the block falls where the host places it.
+    // When the list outgrows TODO_VIEW_ROWS the block scrolls inside its own
+    // scrollbox and auto-follows the active (first open) task.
+    const TODO_VIEW_ROWS = 16
     function OrcTodoSidebar(props: { items: any[]; sessionID?: string }) {
       const ago = (at?: number): string => {
         if (!at) return ""
@@ -1489,53 +1492,123 @@ export default function setup(ctx: any) {
         if (hours < 24) return `${hours}h`
         return `${Math.floor(hours / 24)}d`
       }
-      const rows = () => (props.items ?? []).slice(-12)
-      const extra = () => Math.max(0, (props.items?.length ?? 0) - rows().length)
-      const doneCount = () => (props.items ?? []).filter((item: any) => item?.done).length
-      const activeID = () => (props.items ?? []).find((item: any) => !item?.done)?.id
+      const all = () => props.items ?? []
+      const doneCount = () => all().filter((item: any) => item?.done).length
+      const activeOpen = () => all().find((item: any) => !item?.done)
+      const activeID = () => activeOpen()?.id
+      // Follow the first open task; if everything is done, follow the newest.
+      const activeIndex = () => {
+        const list = all()
+        const index = list.findIndex((item: any) => !item?.done)
+        return index >= 0 ? index : Math.max(0, list.length - 1)
+      }
       const [traceTick, setTraceTick] = createSignal(0)
       const traceTimer = setInterval(() => setTraceTick((value) => value + 1), TRACE_TICK_MS)
       onCleanup(() => clearInterval(traceTimer))
+
+      const [width, setWidth] = createSignal(40)
+      const cols = () => Math.max(16, width() - 1)
+      const labelOf = (item: any) => clip(item?.text, 48)
+      const titleLines = (item: any) => Math.max(1, Math.ceil((4 + labelOf(item).length) / cols()))
+      const traceWidth = (item: any) => Math.max(6, Math.min(labelOf(item).length, Math.max(6, cols() - 5)))
+      const itemLines = (item: any) => titleLines(item) + (item?.id === activeID() ? 1 : 0) + 2
+      const totalLines = () => all().reduce((sum: number, item: any) => sum + itemLines(item), 0)
+      const viewHeight = () => Math.min(Math.max(totalLines(), 1), TODO_VIEW_ROWS)
+
+      let scroller: any
+      const itemDomID = (item: any) => `orc-todo-${item?.id ?? ""}`
+      const applyScroll = () => {
+        try {
+          if (!scroller) return
+          const list = all()
+          if (!list.length) return
+          const index = Math.max(0, Math.min(activeIndex(), list.length - 1))
+          const active = list[index]
+          if (active && typeof scroller.scrollChildIntoView === "function") {
+            scroller.scrollChildIntoView(itemDomID(active), { align: "start" })
+            return
+          }
+          // Fallback for older OpenTUI builds without scrollChildIntoView.
+          let offset = 0
+          for (let i = 0; i < index; i++) offset += itemLines(list[i])
+          const max = Math.max(0, totalLines() - viewHeight())
+          scroller.scrollTop = Math.max(0, Math.min(offset, max))
+        } catch {}
+      }
+      const scrollSig = () =>
+        all()
+          .map((item: any) => `${item?.id}:${item?.done ? 1 : 0}:${item?.completedAt ?? ""}:${item?.text ?? ""}`)
+          .join("|") + `#${activeIndex()}#${width()}`
+      createEffect(() => {
+        scrollSig()
+        queueMicrotask(applyScroll)
+        const first = setTimeout(applyScroll, 60)
+        const second = setTimeout(applyScroll, 220)
+        onCleanup(() => {
+          clearTimeout(first)
+          clearTimeout(second)
+        })
+      })
+
       return (
-        <box flexDirection="column">
+        <box
+          flexDirection="column"
+          onSizeChange={function (this: any) {
+            const w = this?.width
+            if (typeof w === "number" && w > 0) queueMicrotask(() => setWidth(w))
+          }}
+        >
           <text>
             <span style={{ fg: ORC_RGBA, bold: true }}>{` ⚑ ORC TODO `}</span>
-            <span style={{ fg: OK_RGBA }}>{`${doneCount()}/${props.items?.length ?? 0}`}</span>
+            <span style={{ fg: OK_RGBA }}>{`${doneCount()}/${all().length}`}</span>
             <span style={{ fg: DIM_RGBA }}>{` · this session only`}</span>
           </text>
           <box height={1} width="100%" />
-          {rows().map((item: any) => {
-            const label = clip(item?.text, 48)
-            return (
-              <box flexDirection="column">
-                <text>
-                  <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
-                  <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${label}`}</span>
-                </text>
-                {item?.id === activeID() ? (
-                  <text>
-                    <span style={{ fg: DIM_RGBA }}>{`     ${"─".repeat(traceTick() % Math.max(1, Math.max(6, Math.min(label.length, 60)) - 3))}`}</span>
-                    <span style={{ fg: WHITE_RGBA }}>{`───`}</span>
-                    <span style={{ fg: DIM_RGBA }}>
-                      {`${"─".repeat(Math.max(0, Math.max(6, Math.min(label.length, 60)) - (traceTick() % Math.max(1, Math.max(6, Math.min(label.length, 60)) - 3)) - 3))}`}
-                    </span>
-                  </text>
-                ) : null}
-                <text>
-                  <span style={{ fg: DIM_RGBA }}>
-                    {`     ${item?.done ? "completed" : "added"} ${ago(item?.done ? item?.completedAt : item?.createdAt)}`}
-                  </span>
-                </text>
-                <text>
-                  <span style={{ fg: DIM_RGBA }}>{`   ────────────────────────`}</span>
-                </text>
-              </box>
-            )
-          })}
-          {extra() > 0 ? (
-            <text>
-              <span style={{ fg: DIM_RGBA }}>{`   +${extra()} more`}</span>
-            </text>
+          {all().length > 0 ? (
+            <scrollbox
+              ref={(el: any) => {
+                scroller = el
+              }}
+              height={viewHeight()}
+              width="100%"
+              scrollY={true}
+              scrollX={false}
+              verticalScrollbarOptions={{ visible: false }}
+              horizontalScrollbarOptions={{ visible: false }}
+              onSizeChange={() => queueMicrotask(applyScroll)}
+            >
+              {all().map((item: any) => {
+                const label = labelOf(item)
+                const isActive = item?.id === activeID()
+                return (
+                  <box id={itemDomID(item)} flexDirection="column">
+                    <text>
+                      <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
+                      <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${label}`}</span>
+                    </text>
+                    {isActive ? (
+                      <text>
+                        <span style={{ fg: DIM_RGBA }}>
+                          {`     ${"─".repeat(traceTick() % Math.max(1, traceWidth(item) - 3))}`}
+                        </span>
+                        <span style={{ fg: WHITE_RGBA }}>{`───`}</span>
+                        <span style={{ fg: DIM_RGBA }}>
+                          {`${"─".repeat(Math.max(0, traceWidth(item) - (traceTick() % Math.max(1, traceWidth(item) - 3)) - 3))}`}
+                        </span>
+                      </text>
+                    ) : null}
+                    <text>
+                      <span style={{ fg: DIM_RGBA }}>
+                        {`     ${item?.done ? "completed" : "added"} ${ago(item?.done ? item?.completedAt : item?.createdAt)}`}
+                      </span>
+                    </text>
+                    <text>
+                      <span style={{ fg: DIM_RGBA }}>{`   ────────────────────────`}</span>
+                    </text>
+                  </box>
+                )
+              })}
+            </scrollbox>
           ) : null}
         </box>
       )
