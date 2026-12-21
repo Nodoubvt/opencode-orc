@@ -231,9 +231,10 @@ const DIRECT_RULES = [
 ].join("\n")
 
 const CHECKIN_RULES = [
-  "You are the Orchestrator posting a brief progress check-in about an AI coding agent that is still working.",
-  "Base it only on the transcript below; never invent progress.",
-  "Reply with ONLY the check-in text, plain text, no JSON, no markdown, no preamble: one or two short lines (max 30 words) saying what the agent is doing right now and progress so far.",
+  "You are the Orchestrator posting a brief check-in about an AI coding agent's session. You are nudged every 3 minutes regardless of state, so always post something useful.",
+  "Base it only on the transcript and CURRENT ORC TODO LIST below; never invent progress.",
+  "If the agent is still working, say what it is doing right now and progress so far. If it is idle or waiting, state briefly what was last done and what remains (from the TODO list).",
+  "Reply with ONLY the check-in text, plain text, no JSON, no markdown, no preamble: one or two short lines (max 30 words).",
 ].join("\n")
 
 const CHECKIN_EVERY_MS = 3 * 60 * 1000
@@ -540,7 +541,7 @@ export default function setup(ctx: any) {
     const lastCorrection = new Map<string, { key: string; at: number }>()
     // Periodic check-ins: while an enabled session is running, post a brief status update
     // at least once every 3 minutes. State resets when the session goes idle.
-    const checkinState = new Map<string, { runningSince: number; lastCheckin: number }>()
+    const checkinState = new Map<string, { lastCheckin: number }>()
     const checkinBusy = new Set<string>()
 
     // /orcflush: reset every piece of ORC runtime memory (review dedupe, steer caps,
@@ -782,11 +783,11 @@ export default function setup(ctx: any) {
           `${CHECKIN_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`,
         )
         if (!alive) return
-        const text = String(raw)
-          .replace(/^```[a-z]*\s*/i, "")
-          .replace(/\s*```$/, "")
-          .trim()
-        if (!text) return
+        const text =
+          String(raw)
+            .replace(/^```[a-z]*\s*/i, "")
+            .replace(/\s*```$/, "")
+            .trim() || "standing by — check the ORC TODO list for what remains."
         await note(sessionID, `check-in — ${clip(text, 260)}`)
       } catch (error) {
         if (alive) console.warn("[orchestrator] check-in failed:", error)
@@ -795,33 +796,37 @@ export default function setup(ctx: any) {
       }
     }
 
-    const checkinTick = () => {
+    const nudgeTick = () => {
       if (!alive || !modelOf()) return
       const now = Date.now()
-      // Watch every known session (not only ids already present in stored config): new
-      // sessions are enabled by default and must be picked up as soon as they start running.
-      const ids = new Set<string>(Object.keys(cfg.enabled))
+      // Nudge ORC every 3 minutes REGARDLESS of session status: always include
+      // the session open in this window, plus any session the host reports as
+      // running. Status flicker (running -> idle between tool calls/turns) must
+      // never reset the timer, otherwise ORC goes silent.
+      const ids = new Set<string>()
+      try {
+        const current = currentSession()
+        if (current) ids.add(current)
+      } catch {}
       try {
         for (const session of ctx.data.session.list() ?? []) {
-          if (session?.id) ids.add(session.id)
+          if (!session?.id) continue
+          try {
+            if (ctx.data.session.status(session.id) === "running") ids.add(session.id)
+          } catch {}
         }
       } catch {}
       for (const id of ids) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
-        let running = false
-        try {
-          running = ctx.data.session.status(id) === "running"
-        } catch {}
-        if (!running) {
-          checkinState.delete(id)
-          continue
-        }
         const state = checkinState.get(id)
         if (!state) {
-          checkinState.set(id, { runningSince: now, lastCheckin: now })
+          checkinState.set(id, { lastCheckin: now })
           continue
         }
         if (now - state.lastCheckin < CHECKIN_EVERY_MS) continue
+        // A review/check-in is already in flight: try again on the next tick
+        // instead of losing this 3-minute slot.
+        if (busy.has(id) || checkinBusy.has(id)) continue
         state.lastCheckin = now
         void chimeIn(id)
       }
@@ -1776,7 +1781,7 @@ export default function setup(ctx: any) {
     // "Model not found" from generate.
     void syncModels()
 
-    const checkinTimer = setInterval(() => checkinTick(), CHECKIN_TICK_MS)
+    const checkinTimer = setInterval(() => nudgeTick(), CHECKIN_TICK_MS)
 
     const cleanup = () => {
       alive = false
