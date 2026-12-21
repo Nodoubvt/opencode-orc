@@ -1930,6 +1930,12 @@ export default function setup(ctx: any) {
 
       const [width, setWidth] = createSignal(40)
       const [hoverRemove, setHoverRemove] = createSignal<string | null>(null)
+      const evalForSession = (): LiveEntry =>
+        (live.bySession[props.sessionID ?? ""] ?? emptyEntry()) as LiveEntry
+      const evalColor = (): any => {
+        const score = evalForSession().score
+        return score >= 80 ? OK_RGBA : score >= 60 ? HILITE_RGBA : STOP_RGBA
+      }
       const cols = () => Math.max(16, width() - 1)
       // In a narrow sidebar the full "Completed (N)" toggle wraps mid-label
       // ("Completed (" / "101)") beside the title, so switch to a short form.
@@ -2056,6 +2062,20 @@ export default function setup(ctx: any) {
             ) : null}
           </box>
           <box height={1} width="100%" />
+          {evalForSession().score > 0 ? (
+            <text>
+              <span style={{ fg: evalColor(), bold: true }}>
+                {` ⚑ eval ${evalForSession().score}/100`}
+              </span>
+              <span style={{ fg: DIM_RGBA }}>
+                {` · ${ago(evalForSession().scoreAt)}${evalForSession().scoreNote ? ` · ${clip(evalForSession().scoreNote, 70)}` : ""}`}
+              </span>
+            </text>
+          ) : (
+            <text>
+              <span style={{ fg: DIM_RGBA }}>{` ⚑ eval — not run yet · /orcevalreport`}</span>
+            </text>
+          )}
           {visible().length > 0 ? (
             <scrollbox
               ref={(el: any) => {
