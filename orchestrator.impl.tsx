@@ -1758,7 +1758,7 @@ export default function setup(ctx: any) {
                       <text flexGrow={1}>
                         <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
                         <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${text}`}</span>
-                        <span style={{ fg: DIM_RGBA }}>{`\u00a0·\u00a0${stampOf(item).replace(" ", "\u00a0")}`}</span>
+                        <span style={{ fg: DIM_RGBA }}>{`\u00a0·\u00a0${stampOf(item).replace(/\s+/g, "\u00a0")}`}</span>
                       </text>
                       <text
                         onMouseDown={(ev: any) => {
