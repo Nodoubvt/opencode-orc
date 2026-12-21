@@ -1,4 +1,4 @@
-# Orchestrator for OpenCode
+# Orchestrator for OpenCode V2
 
 A supervisor model watches your session and steps in when the main model starts going wrong: looping on a failed approach, ignoring errors, claiming success without evidence, drifting from what you asked, or heading toward something destructive. It runs in the background on its own model pick (ideally a different provider login), and everything it is doing is visible on a live badge bar above the composer.
 
