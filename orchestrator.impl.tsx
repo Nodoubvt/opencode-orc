@@ -233,14 +233,16 @@ const DIRECT_RULES = [
 ].join("\n")
 
 const CHECKIN_RULES = [
-  "You are the Orchestrator posting a brief check-in about an AI coding agent's session. You are nudged every 3 minutes regardless of state, so always post something useful.",
+  "You are the Orchestrator posting a brief progress check-in about an AI coding agent that is actively working (you are nudged every 3 minutes while it is running).",
   "Base it only on the transcript and CURRENT ORC TODO LIST below; never invent progress.",
-  "If the agent is still working, say what it is doing right now and progress so far. If it is idle or waiting, state briefly what was last done and what remains (from the TODO list).",
-  "Reply with ONLY the check-in text, plain text, no JSON, no markdown, no preamble: one or two short lines (max 30 words).",
+  "Reply with ONLY the check-in text, plain text, no JSON, no markdown, no preamble: one or two short lines (max 30 words) saying what the agent is doing right now and progress so far.",
 ].join("\n")
 
 const CHECKIN_EVERY_MS = 3 * 60 * 1000
 const CHECKIN_TICK_MS = 15_000
+// Grace window for activity detection: bridges brief "not running" flickers
+// between tool calls during a live turn, then goes quiet when genuinely idle.
+const IDLE_GRACE_MS = 90_000
 
 export default function setup(ctx: any) {
     let alive = true
@@ -545,6 +547,7 @@ export default function setup(ctx: any) {
     // at least once every 3 minutes. State resets when the session goes idle.
     const checkinState = new Map<string, { lastCheckin: number }>()
     const checkinBusy = new Set<string>()
+    const lastActiveAt = new Map<string, number>()
 
     // /orcflush: reset every piece of ORC runtime memory (review dedupe, steer caps,
     // check-in timers, live badge counters). With "all", also reset the project memory
@@ -557,6 +560,7 @@ export default function setup(ctx: any) {
       lastCorrection.clear()
       checkinState.clear()
       checkinBusy.clear()
+      lastActiveAt.clear()
       updateLive((draft: any) => {
         draft.bySession = {}
         draft.reviews = 0
@@ -801,10 +805,10 @@ export default function setup(ctx: any) {
     const nudgeTick = () => {
       if (!alive || !modelOf()) return
       const now = Date.now()
-      // Nudge ORC every 3 minutes REGARDLESS of session status: always include
-      // the session open in this window, plus any session the host reports as
-      // running. Status flicker (running -> idle between tool calls/turns) must
-      // never reset the timer, otherwise ORC goes silent.
+      // Compromise: nudge ORC every 3 minutes ONLY while the session is actively
+      // working; stay silent when it is idle. A 90s grace window bridges brief
+      // "not running" flickers between tool calls/turns so the timer is never
+      // starved (the old bug), while genuine idle resets the cadence and goes quiet.
       const ids = new Set<string>()
       try {
         const current = currentSession()
@@ -820,6 +824,28 @@ export default function setup(ctx: any) {
       } catch {}
       for (const id of ids) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
+        let running = false
+        try {
+          running = ctx.data.session.status(id) === "running"
+        } catch {}
+        let latestMsgAt = 0
+        try {
+          for (const message of ctx.data.session.message.list(id) ?? []) {
+            const created = Number(message?.time?.created ?? 0) || 0
+            const completed = Number(message?.time?.completed ?? 0) || 0
+            const t = Math.max(created, completed)
+            if (t > latestMsgAt) latestMsgAt = t
+          }
+        } catch {}
+        const recentlyMessaged = latestMsgAt > 0 && now - latestMsgAt < IDLE_GRACE_MS
+        if (running || recentlyMessaged) lastActiveAt.set(id, now)
+        const active = running || recentlyMessaged || now - (lastActiveAt.get(id) ?? 0) < IDLE_GRACE_MS
+        if (!active) {
+          // Genuinely idle: drop the cadence so the next work burst starts fresh
+          // and no check-ins fire while nothing is happening.
+          checkinState.delete(id)
+          continue
+        }
         const state = checkinState.get(id)
         if (!state) {
           checkinState.set(id, { lastCheckin: now })

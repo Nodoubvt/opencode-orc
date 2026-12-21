@@ -106,7 +106,7 @@ The supervisor is just another OpenCode model: it uses the provider's own OpenCo
 - The supervisor is tuned moderately sensitive: it speaks up on real correctness, completeness, verification, or instruction-following issues instead of letting them slide, while staying specific and skipping harmless style nitpicks.
 - Interventions are capped: at least 15s apart, at most 4 per 10 minutes, and reviews pause for 15s after an intervention. A supervisor note can therefore never loop.
 - Fail-open by design: a supervisor error, timeout or bad JSON is logged and treated as `ok`. It can never block or wedge your session.
-- Periodic check-ins are built into the plugin (not dependent on `.orcAgents.md`): a watchdog checks every 15s and, once 3 minutes have passed since the last check-in, nudges the supervisor model **regardless of session state** for the session open in this window (plus any session currently running) and posts its 1–2 line check-in as `[ORC]:  check-in — …`. The timer is not reset when the session goes idle; it is cleared on `/orcoff`.
+- Periodic check-ins are built into the plugin (not dependent on `.orcAgents.md`): a watchdog checks every 15s and, **while the session is actively working**, nudges the supervisor model every 3 minutes for the session open in this window (plus any session currently running) and posts its 1–2 line check-in as `[ORC]:  check-in — …`. Activity = `running` status or a message within the last 90s (grace window so status flicker between tool calls can't starve the timer); when the session is genuinely idle the cadence resets and **no check-ins fire**. Cleared on `/orcoff`.
 
 ## Cost
 
