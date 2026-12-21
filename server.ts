@@ -116,6 +116,19 @@ export default Plugin.define({
       return { ok: true, item }
     }
 
+    // User override: the red [x] in the sidebar removes a task outright.
+    const removeTodo = async (sessionID: string, id: string): Promise<boolean> => {
+      const items = state.bySession[sessionID]
+      if (!items || !id) return false
+      const index = items.findIndex((item) => item.id === id)
+      if (index < 0) return false
+      items.splice(index, 1)
+      if (!items.length) delete state.bySession[sessionID]
+      await persist()
+      emitChanged()
+      return true
+    }
+
     const toolRegistration = await ctx.tool.transform((editor: any) => {
       editor.add({
         name: "orcaddtodo",
@@ -269,6 +282,7 @@ export default Plugin.define({
       list: async (input: any) => ({ items: itemsFor(String(input?.sessionID ?? "")).map((item) => ({ ...item })) }),
       add: async (input: any) => ({ item: await addTodo(String(input?.sessionID ?? ""), input?.text) }),
       checkOff: async (input: any) => checkOff(String(input?.sessionID ?? ""), { id: input?.id, text: input?.text }),
+      remove: async (input: any) => ({ removed: await removeTodo(String(input?.sessionID ?? ""), String(input?.id ?? "")) }),
       enabled: async () => ({ enabled: state.enabled }),
       setEnabled: async (input: any) => setEnabled(input?.enabled === true),
     })

@@ -1507,13 +1507,27 @@ export default function setup(ctx: any) {
       onCleanup(() => clearInterval(traceTimer))
 
       const [width, setWidth] = createSignal(40)
+      const [hoverRemove, setHoverRemove] = createSignal<string | null>(null)
       const cols = () => Math.max(16, width() - 1)
-      const labelOf = (item: any) => clip(item?.text, 48)
-      const titleLines = (item: any) => Math.max(1, Math.ceil((4 + labelOf(item).length) / cols()))
+      // Reserve room for the "[ ] " prefix and the trailing " [x]" remove button.
+      const labelOf = (item: any) => clip(item?.text, Math.max(10, cols() - 9))
       const traceWidth = (item: any) => Math.max(6, Math.min(labelOf(item).length, Math.max(6, cols() - 5)))
-      const itemLines = (item: any) => titleLines(item) + (item?.id === activeID() ? 1 : 0) + 2
+      const itemLines = (item: any) =>
+        1 + (item?.id === activeID() ? 1 : 0) + Math.max(1, Math.ceil(18 / cols())) + 1
       const totalLines = () => all().reduce((sum: number, item: any) => sum + itemLines(item), 0)
       const viewHeight = () => Math.min(Math.max(totalLines(), 1), TODO_VIEW_ROWS)
+
+      // User override: the red [x] removes a task from the list outright.
+      const removeItem = (id: string) => {
+        const sid = props.sessionID || todoSessionID()
+        if (!orcTodos || !sid || !id) return
+        void (async () => {
+          try {
+            await orcTodos.remove({ sessionID: sid, id })
+            await refreshTodos(sid)
+          } catch {}
+        })()
+      }
 
       let scroller: any
       let scrollWarned = false
@@ -1595,10 +1609,26 @@ export default function setup(ctx: any) {
                 const isActive = item?.id === activeID()
                 return (
                   <box id={itemDomID(item)} flexDirection="column">
-                    <text>
-                      <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
-                      <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${label}`}</span>
-                    </text>
+                    <box flexDirection="row">
+                      <text>
+                        <span style={{ fg: item?.done ? OK_RGBA : ORC_RGBA, bold: true }}>{item?.done ? "[●]" : "[ ]"}</span>
+                        <span style={{ fg: item?.done ? DIM_RGBA : ORC_RGBA }}>{` ${label}`}</span>
+                      </text>
+                      <text
+                        onMouseDown={(ev: any) => {
+                          try {
+                            ev?.preventDefault?.()
+                          } catch {}
+                          removeItem(String(item?.id ?? ""))
+                        }}
+                        onMouseOver={() => setHoverRemove(item?.id ?? null)}
+                        onMouseOut={() => setHoverRemove((h) => (h === item?.id ? null : h))}
+                      >
+                        <span style={{ fg: hoverRemove() === item?.id ? WHITE_RGBA : STOP_RGBA, bold: true }}>
+                          {" [x]"}
+                        </span>
+                      </text>
+                    </box>
                     {isActive ? (
                       <text>
                         <span style={{ fg: DIM_RGBA }}>

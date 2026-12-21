@@ -54,6 +54,7 @@ ORC is the **only** one in charge of TODOs. Each session window gets its **own**
 - The main AI must never use the built-in `todowrite` tool. It routes todo requests to ORC through the tools **`orcaddtodo`** (add an item) and **`orccheckofftodo`** (complete an item by id or text).
 - That rule is announced in three ways: as a session instruction entry (`orc-todo-rule`) at startup, on new sessions, and every 10 minutes; injected directly into the system prompt of every model request (main AI and worker); and `todowrite` is defensively stripped from each outgoing request's tool list.
 - Tool descriptions state that `todowrite` is disabled on purpose and not broken, so the AI should not report it as missing.
+- A small red `[x]` at the end of each task row is a **user override** that removes that task from the list immediately (per-session `remove` RPC; the AI/ORC do not call it).
 - ORC itself is told on every supervisor call that it is the sole todo owner. It can add/check off items by including an optional `"todo":{"add":[...],"checkOff":[...]}` object in its review verdict.
 - `/orctodoon` removes the built-in `todowrite` tool and shows ORC's list; `/orctodooff` restores the built-in tool and hides ORC's list. Tool removal/restoration was verified against the live tool registry. Whether the native right-pane panel disappears as well has not been verified, and the list is appended rather than overriding any UI.
 

@@ -47,6 +47,20 @@ export const OrcTodos = Rpc.define({
         additionalProperties: false,
       },
     },
+    remove: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" }, id: { type: "string" } },
+        required: ["sessionID", "id"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { removed: { type: "boolean" } },
+        required: ["removed"],
+        additionalProperties: false,
+      },
+    },
     checkOff: {
       input: {
         type: "object",
