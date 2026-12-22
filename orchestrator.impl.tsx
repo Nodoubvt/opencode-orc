@@ -1616,7 +1616,7 @@ export default function setup(ctx: any) {
           "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcevalreport — detailed worker evaluation (unbounded score, why, praise, discourse) posted to chat and opened in the private ORC pane",
-          "/showscore — post the shared running-average-per-model sheet to chat and open it in a modal, highest average first",
+          "/showscore (aliases /orcscores, /orcshowscore) — shared running-average sheet in chat, modal and browser page, highest average first",
           "/orcshowcata — list all 35 rubric categories and the current model's report card (chat + browser page)",
           "/scorereset — clear the shared score sheet (user-only slash command; not available to the worker)",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
@@ -1668,19 +1668,32 @@ export default function setup(ctx: any) {
           } catch {}
           return ms
         }
-        const lines = rows.length
-          ? rows.map((row, index) => {
-              const model = String(row?.model ?? "")
-              const stored = Number(row?.loggedMs)
-              const logged = Number.isFinite(stored) && stored > 0 ? stored : loggedFallback(model)
-              return `${index + 1}. [${row?.score}] ${modelTitle(model)} ( time logged: ${formatLoggedTime(logged)} )`
-            })
+        const sheetRows = rows.map((row, index) => {
+          const model = String(row?.model ?? "")
+          const stored = Number(row?.loggedMs)
+          const logged = Number.isFinite(stored) && stored > 0 ? stored : loggedFallback(model)
+          return { ...row, model, logged, index }
+        })
+        const lines = sheetRows.length
+          ? sheetRows.map((row) => `${row.index + 1}. [${row.score}] ${modelTitle(row.model)} ( time logged: ${formatLoggedTime(row.logged)} )`)
           : ["none yet — run /orcevalreport to score the worker"]
         await note(sessionID, `score sheet (top to bottom): ${lines.join(" | ")}`)
         await ctx.ui.dialog.alert({
           title: "ORC score sheet — running average per model",
-          message: ["Top = highest average across all evaluations. Also posted to chat.", "", ...lines].join("\n"),
+          message: ["Top = highest average across all evaluations. Also posted to chat and browser.", "", ...lines].join("\n"),
         })
+        const sheetTable = sheetRows
+          .map(
+            (row) =>
+              `<tr><td>${row.index + 1}</td><td><code>${escapeHtml(row.model)}</code></td><td>${escapeHtml(row.score)}</td><td>${escapeHtml(row.best)}</td><td>${escapeHtml(row.samples)}</td><td>${escapeHtml(formatLoggedTime(row.logged))}</td><td>${escapeHtml(new Date(Number(row.at) || Date.now()).toISOString())}</td><td>${escapeHtml(row.summary ?? "")}</td></tr>`,
+          )
+          .join("\n")
+        const bodyHtml = [
+          '<p class="note">Models ranked by running average across all evaluations, highest first. A single exceptional night does not hold the top spot; later weaker reports pull the average down. Time logged carries over across every session that used the model.</p>',
+          `<table><thead><tr><th>#</th><th>Model</th><th>Avg score</th><th>Best</th><th>Reports</th><th>Time logged</th><th>Last report</th><th>Latest summary</th></tr></thead><tbody>${sheetTable || '<tr><td colspan="8">none yet — run /orcevalreport</td></tr>'}</tbody></table>`,
+        ].join("\n")
+        const file = openHtmlPage(".orcScores.html", "ORC shared score sheet", bodyHtml)
+        toast(`Score sheet opened in browser: ${file}`, "success")
       } catch (error) {
         toast(`Score sheet failed: ${String(error)}`, "error")
       }
@@ -1827,7 +1840,7 @@ export default function setup(ctx: any) {
           title: "Orchestrator: show shared worker score sheet (/showscore)",
           group: "Orchestrator",
           palette: true,
-          slash: { name: "showscore", aliases: ["orcscores"] },
+          slash: { name: "showscore", aliases: ["orcscores", "orcshowscore"] },
           run: () => {
             const sessionID = currentSession()
             if (!sessionID) {

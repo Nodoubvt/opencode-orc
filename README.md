@@ -27,7 +27,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orccheck` - review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
 - `/orcevalreport` — detailed worker evaluation: `SCORE: n` plus a `BREAKDOWN:` of every rubric category, then WHY (evidence), PRAISE and DISCOURSE (constructive critique); posted to the chat as an ORC notice **and** opened in the private replyable ORC pane (replies there stay private)
-- `/showscore` (alias `/orcscores`) — posts the shared running-average-per-model sheet to chat **and** opens a modal; each row is `1. [91] Hy4 flash ( time logged: 3hr 43min )` — no timestamps
+- `/showscore` (aliases `/orcscores`, `/orcshowscore`) — posts the shared running-average-per-model sheet to chat, opens a modal, **and** opens a full HTML table at `~/.orcScores.html`; chat rows are `1. [91] Hy4 flash ( time logged: 3hr 43min )` — no timestamps
 - `/orcshowcata` — lists all 35 rubric categories and the current model's latest report card: a compact line in chat plus a **full HTML page opened in your browser** (`~/.orcShowCata.html`), so no rows are clipped by the TUI dialog height
 - `/orchelp` — full command help in chat and in a browser page (`~/.orcHelp.html`) instead of a cut-off modal
 - `/scorereset` — **user-only** slash command: clears the shared score sheet and `~/.orcScores.md` immediately; the worker AI has no tool or RPC access to this
@@ -114,6 +114,58 @@ The supervisor is just another OpenCode model: it uses the provider's own OpenCo
 - **No periodic check-ins or nudges.** The old 3-minute check-in loop and resume nudge were removed: ORC does not post `[ORC]: check-in` notes and never wakes a stopped worker. A session that stops stays stopped until the user resumes it. Only real issues seen while the worker is actively working produce a `CORRECTION`.
 - **Worker evaluation score (unbounded, every 15 min):** ORC rates the worker on a **35-category weighted rubric** (`SCORE_CATEGORIES` in `orchestrator.impl.tsx`): each category is judged on a **1–20** scale (20 = outstanding), with values above 20 allowed without a cap for exceptional work, and the composite is `round(100 × Σ(rating × weight) / 245 / 20, 1 decimal)`. The many independent categories and one-decimal result produce fine-grained, distinctive scores; a full 20/20 card scores 100 and exceptional categories push it higher. The rubric is authoritative — the reported `score` is recomputed from the category ratings (`scoreFromCategories` / `weightedScore`), not trusted from a single number. Scores show on the badge bar as `★ score N · 2m ago · <reason>` (green ≥ 80, amber ≥ 60, red below), and periodic evaluations post `[ORC]: score — N · <reason>` to chat. The first evaluation runs on the first active tick (so a fresh reload during work scores right away); after that it re-scores every 15 minutes wall-clock at the next active tick while the worker is working. Idle time never resets the cadence, and evaluations only run while the session is active. Before the first evaluation the badge shows a dim `★ score — pending · 15m of work or /orcevalreport` line. `SCORE_EVERY_MS` in `orchestrator.impl.tsx`; `/orcevalreport` produces the full narrative report with a `BREAKDOWN:` of every category and refreshes the score.
 - **Shared score sheet (running averages):** every ORC evaluation updates a **running average** for the *evaluated model* (`providerID/modelID`) in one shared store (`orc-scores`) mirrored to `~/.orcScores.md`; later weaker reports pull the average down, so one exceptional night cannot hold the top spot forever (`nextRunningAverage` in `todo-cadence.ts`, unit-tested). The single highest evaluation is kept as `best` for reference only, and the timestamp is the most recent report. Rows are listed **highest average → lowest**. `/showscore` posts the sheet to chat and opens a compact modal with rows like `1. [91] Hy4 flash ( time logged: 3hr 43min )` — no timestamp. `/orcshowcata` lists all 35 categories and that model's most recent report card (category ratings from the latest evaluation). **Time logged carries over across every session that used the model** (`accumulateLoggedTime` adds only the new increment per session, deduped by session ID, with a union across windows); `~/.orcScores.md` has Avg score / Best / Reports / Time logged / Last report columns. `/scorereset` (user-only) clears all of it. **A score belongs to the model that was evaluated:** when the worker session switches models, ORC resets that session's evaluation to None (score 0, no note) immediately and re-scores the new model from scratch; an evaluation already in flight at switch time is discarded. This is enforced by `workerModelRef` / `clearEvaluation` and by a hard-coded startup rule in `ORC_STARTUP_RULES`.
+
+## Evaluation system
+
+This is the full picture of how ORC rates the worker and how those ratings become the shared scoreboard. It is deliberately a **toy metric for your own use** — a way to see which model actually served you well over weeks, instead of trusting benchmark charts.
+
+### 1. When an evaluation happens
+- The first evaluation runs on the first active tick after a reload (if there is transcript history), then every **15 minutes of wall-clock time** at the next active tick while the worker is working (`SCORE_EVERY_MS = 15 * 60 * 1000`).
+- Idle time never resets the cadence, and nothing is scored while the session is idle.
+- `/orcevalreport` forces a detailed report immediately; `/orccheck` and `/orcreport` do not create a new score.
+- If the worker switches models mid-evaluation, that evaluation is discarded — a score always belongs to the model that was actually evaluated.
+
+### 2. The rubric (35 categories)
+`SCORE_CATEGORIES` in `orchestrator.impl.tsx` defines 35 weighted categories. Each is rated **1–20** (1 poor, 10 adequate, 20 outstanding). A rating **above 20 is allowed with no upper cap** but reserved for truly exceptional performance — that is how a composite can exceed 100.
+
+| Area | Categories |
+|---|---|
+| Execution | task_completion, correctness, verification, evidence, instruction_adherence, scope_discipline |
+| Progress & tools | throughput, efficiency, tool_selection, tool_arguments, error_recovery, loop_avoidance, latency_awareness, resource_stewardship |
+| Reasoning | planning, decomposition, tradeoff_reasoning, uncertainty_handling, context_retention, prioritization |
+| Communication | clarity, concision, transparency, honesty, user_alignment |
+| Discipline & safety | todo_discipline, rule_compliance, handoff_quality, documentation, safety, security, reproducibility, adaptability, autonomy, follow_through |
+
+### 3. The score calculation
+```
+score = round( 100 × Σ(rating × weight) / 245 / 20 , 1 decimal )
+```
+- Sum of all category weights is **245**; dividing by 20 makes a perfect 20/20 card equal **100**.
+- The supervisor emits `{"categories": {...}, "score": n, "summary": "..."}` and `scoreFromCategories()` **recomputes** the number from the ratings — a bare score that doesn't match its breakdown is never trusted.
+- Many independent categories and one decimal place make scores fine-grained and unlikely to tie.
+- The latest evaluation is shown on the badge bar and posted to chat as `[ORC]: score — N · <reason>`.
+
+### 4. From evaluations to the leaderboard
+- Every evaluation is recorded into one shared store (`orc-scores` in plugin storage), mirrored to `~/.orcScores.md`.
+- The sheet keeps a **running average** per model (`providerID/modelID`): `average = (previousAverage × count + newScore) / (count + 1)`. Later weaker reports pull it down, so one exceptional night cannot hold first place forever.
+- `best` keeps the single highest evaluation for reference only. The timestamp is the **most recent** report.
+- Rows are always sorted **highest average → lowest**.
+- **Time logged** is the total time that model was used across *all* sessions (not per session): each session contributes only its new increment, deduplicated by session ID and unioned across TUI windows.
+- A model change resets that session's evaluation to None; scores and logged time never leak between models.
+
+### 5. Viewing and resetting
+| Command | What it shows |
+|---|---|
+| `/showscore` (aliases `/orcscores`, `/orcshowscore`) | Shared sheet in chat, a compact modal, and a full HTML table at `~/.orcScores.html` |
+| `/orcshowcata` | All 35 categories plus the current model's latest per-category report card in chat and at `~/.orcShowCata.html` |
+| `/orcevalreport` | Fresh detailed report with `SCORE:` and a `BREAKDOWN:` line for every category |
+| `/orchelp` | Full help in chat and at `~/.orcHelp.html` |
+| `/scorereset` | **User-only** — clears the shared store and mirrored file. No AI tool or worker access. |
+
+The HTML pages are regenerated on each command and opened with the OS default browser, so long lists are never clipped by the TUI dialog height.
+
+### 6. Where the rules live
+`ORC_STARTUP_RULES` in `orchestrator.impl.tsx` and section 7 of `orcAgents.template.md` (synced to each project's `.orcAgents.md`) explain this system to the supervisor, so it follows the rubric and the user-only reset rule even if the files are edited or missing.
 
 ## Cost
 
