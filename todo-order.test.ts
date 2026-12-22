@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { activeTodoIndex, doneTodos, isDuplicateTodoText, openTodos, scoreCadence, todoWords, visibleTodos } from "./todo-order"
-import { isBetterScore } from "./todo-cadence"
+import { accumulateLoggedTime, formatLoggedTime, isBetterScore } from "./todo-cadence"
 
 const items = [
   { id: "a", text: "A open", done: false, createdAt: 1 },
@@ -79,6 +79,25 @@ test("shared score sheet: scores are unbounded — above 100 still replaces", ()
   expect(isBetterScore(82, 150)).toBe(true)
   expect(isBetterScore(150, 150)).toBe(false)
   expect(isBetterScore(150, 120)).toBe(false)
+})
+
+test("logged time carries over across sessions and never double-counts a session", () => {
+  const first = accumulateLoggedTime({}, "ses-a", 30 * 60_000)
+  expect(first.row.loggedMs).toBe(30 * 60_000)
+  expect(first.addedMs).toBe(30 * 60_000)
+  const repeat = accumulateLoggedTime(first.row, "ses-a", 30 * 60_000)
+  expect(repeat.addedMs).toBe(0)
+  expect(repeat.row.loggedMs).toBe(30 * 60_000)
+  const grew = accumulateLoggedTime(repeat.row, "ses-a", 45 * 60_000)
+  expect(grew.addedMs).toBe(15 * 60_000)
+  const other = accumulateLoggedTime(grew.row, "ses-b", 10 * 60_000)
+  expect(other.row.loggedMs).toBe(55 * 60_000)
+})
+
+test("logged time formats as hours/minutes", () => {
+  expect(formatLoggedTime(3 * 60 * 60_000 + 43 * 60_000)).toBe("3hr 43min")
+  expect(formatLoggedTime(5 * 60_000)).toBe("5min")
+  expect(formatLoggedTime(0)).toBe("0min")
 })
 
 test("score cadence: first active tick evaluates immediately (does not wait 15 min)", () => {

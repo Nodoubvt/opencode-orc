@@ -4,9 +4,16 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { OrcTodos } from "./rpc"
 import { isDuplicateTodoText } from "./todo-order"
-import { isBetterScore } from "./todo-cadence"
+import { accumulateLoggedTime, formatLoggedTime, isBetterScore } from "./todo-cadence"
 
-type ScoreRow = { model: string; score: number; at: number; sessionID: string }
+type ScoreRow = {
+  model: string
+  score: number
+  at: number
+  sessionID: string
+  loggedMs: number
+  seen: Record<string, number>
+}
 
 type OrcTodoItem = {
   id: string
@@ -54,6 +61,24 @@ function sortedScores(byModel: Record<string, ScoreRow>): ScoreRow[] {
   return Object.values(byModel ?? {}).sort((a, b) => b.score - a.score || b.at - a.at)
 }
 
+// Two windows can write concurrently: keep the higher logged total and union the
+// per-session checkpoints so neither window's accumulated time is lost.
+function mergeScoreRows(saved: any, local: Record<string, ScoreRow>): Record<string, ScoreRow> {
+  if (!saved || typeof saved !== "object") return local
+  const merged: Record<string, ScoreRow> = { ...(saved as Record<string, ScoreRow>) }
+  for (const [model, row] of Object.entries(local)) {
+    const existing = merged[model]
+    if (!existing) {
+      merged[model] = row
+      continue
+    }
+    const seen = { ...(existing.seen ?? {}) }
+    for (const [sid, value] of Object.entries(row.seen ?? {})) seen[sid] = Math.max(seen[sid] ?? 0, value)
+    merged[model] = { ...row, loggedMs: Math.max(row.loggedMs ?? 0, existing.loggedMs ?? 0), seen }
+  }
+  return merged
+}
+
 function writeScoreSheet(byModel: Record<string, ScoreRow>): void {
   try {
     const rows = sortedScores(byModel)
@@ -61,13 +86,14 @@ function writeScoreSheet(byModel: Record<string, ScoreRow>): void {
       "# ORC worker score sheet",
       "",
       "Best score recorded per evaluated model across all ORC sessions. A model's score/timestamp",
-      "is replaced only when a strictly higher score is recorded.",
+      "is replaced only when a strictly higher score is recorded. Time logged carries over across",
+      "all sessions in which that model was the worker.",
       "",
-      "| Model | Best score | Timestamp | Session |",
-      "|---|---:|---|---|",
+      "| Model | Best score | Time logged | Timestamp | Session |",
+      "|---|---:|---|---|---|",
       ...(rows.length
-        ? rows.map((r) => `| ${r.model} | ${r.score} | ${new Date(r.at).toISOString()} | ${r.sessionID} |`)
-        : ["| (none yet) | — | — | — |"]),
+        ? rows.map((r) => `| ${r.model} | ${r.score} | ${formatLoggedTime(r.loggedMs)} | ${new Date(r.at).toISOString()} | ${r.sessionID} |`)
+        : ["| (none yet) | — | — | — | — |"]),
       "",
     ]
     writeFileSync(SCORES_FILE, lines.join("\n"), "utf8")
@@ -130,11 +156,21 @@ export default Plugin.define({
           const score = Number(r?.score)
           const at = Number(r?.at)
           if (!model || !Number.isFinite(score) || !Number.isFinite(at)) continue
+          const seen: Record<string, number> = {}
+          if (r?.seen && typeof r.seen === "object") {
+            for (const [sid, value] of Object.entries(r.seen)) {
+              const n = Number(value)
+              if (sid && Number.isFinite(n) && n > 0) seen[sid] = n
+            }
+          }
+          const loggedMs = Number(r?.loggedMs)
           scoreRows[model] = {
             model,
             score: Math.max(1, Math.round(score)),
             at,
             sessionID: typeof r?.sessionID === "string" ? r.sessionID : "",
+            loggedMs: Number.isFinite(loggedMs) && loggedMs > 0 ? loggedMs : 0,
+            seen,
           }
         }
       }
@@ -148,27 +184,30 @@ export default Plugin.define({
       writeScoreSheet(scoreRows)
     }
 
-    const recordScore = async (model: string, score: number, sessionID: string) => {
+    const recordScore = async (model: string, score: number, sessionID: string, loggedMs: number) => {
       const key = String(model ?? "").trim()
       const value = Number(score)
       if (!key || !Number.isFinite(value)) return { updated: false, score: 0, at: 0, rows: sortedScores(scoreRows) }
       // Refresh from durable storage before comparing so two windows don't clobber
-      // each other's higher score.
+      // each other's higher score or accumulated time.
       try {
         const savedScores: any = await ctx.storage.get(SCORES_KEY)
-        if (savedScores?.byModel && typeof savedScores.byModel === "object") {
-          scoreRows = { ...savedScores.byModel, ...scoreRows }
-        }
+        if (savedScores?.byModel) scoreRows = mergeScoreRows(savedScores.byModel, scoreRows)
       } catch {}
-      const normalized = Math.max(1, Math.round(value))
-      const previous = scoreRows[key]?.score
+      const normalized = Math.max(1, Math.round(value * 10) / 10)
+      const base: ScoreRow = scoreRows[key] ?? { model: key, score: 0, at: 0, sessionID, loggedMs: 0, seen: {} }
+      const accumulated = accumulateLoggedTime(base, sessionID, Number(loggedMs))
+      const previous = base.score
       const updated = isBetterScore(previous, normalized)
       const at = Date.now()
-      if (updated) {
-        scoreRows[key] = { model: key, score: normalized, at, sessionID }
+      if (updated || accumulated.addedMs > 0) {
+        scoreRows[key] = updated
+          ? { ...accumulated.row, score: normalized, at, sessionID }
+          : accumulated.row
         await persistScores()
       }
-      return { updated, previous: previous ?? 0, score: scoreRows[key]?.score ?? normalized, at: scoreRows[key]?.at ?? at, rows: sortedScores(scoreRows) }
+      const row = scoreRows[key] ?? accumulated.row
+      return { updated, previous: previous ?? 0, score: row.score, at: row.at, rows: sortedScores(scoreRows) }
     }
 
     let rpcRegistration: any
@@ -459,14 +498,22 @@ export default Plugin.define({
       scores: async () => {
         try {
           const savedScores: any = await ctx.storage.get(SCORES_KEY)
-          if (savedScores?.byModel && typeof savedScores.byModel === "object") {
-            scoreRows = { ...savedScores.byModel, ...scoreRows }
-          }
+          if (savedScores?.byModel) scoreRows = mergeScoreRows(savedScores.byModel, scoreRows)
         } catch {}
         return { rows: sortedScores(scoreRows) }
       },
       recordScore: async (input: any) =>
-        recordScore(String(input?.model ?? ""), Number(input?.score), String(input?.sessionID ?? "")),
+        recordScore(
+          String(input?.model ?? ""),
+          Number(input?.score),
+          String(input?.sessionID ?? ""),
+          Number(input?.loggedMs),
+        ),
+      resetScores: async () => {
+        scoreRows = {}
+        await persistScores()
+        return { rows: [] }
+      },
       enabled: async () => {
         await syncFromStorage()
         return { enabled: state.enabled }

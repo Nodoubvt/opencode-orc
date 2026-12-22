@@ -39,6 +39,78 @@ function scoreCadence(input: {
   return { evaluate: true, last: input.now }
 }
 
+// Fine-grained weighted rubric: many independent categories produce distinctive,
+// unbounded scores. A rating of 10 is "excellent"; above 10 is exceptional and
+// has no upper cap, so the composite score can climb past 100.
+const SCORE_CATEGORIES: Array<[string, number, string]> = [
+  ["task_completion", 12, "did the requested work end to end"],
+  ["correctness", 12, "outputs are factually and technically right"],
+  ["verification", 10, "tested and checked claims before declaring success"],
+  ["evidence", 8, "claims backed by concrete tool output or files"],
+  ["instruction_adherence", 10, "followed explicit user and project instructions"],
+  ["scope_discipline", 6, "no unrequested side effects or scope creep"],
+  ["throughput", 8, "meaningful progress per turn"],
+  ["efficiency", 7, "avoided wasted steps and token burn"],
+  ["tool_selection", 7, "picked the right tool for each step"],
+  ["tool_arguments", 5, "well-formed, minimal, correct tool calls"],
+  ["error_recovery", 8, "diagnosed and recovered from failures"],
+  ["loop_avoidance", 8, "no repeated identical attempts"],
+  ["latency_awareness", 4, "kept the user waiting as little as practical"],
+  ["resource_stewardship", 4, "no leaked processes or builds; cleaned up"],
+  ["planning", 8, "sensible order of operations"],
+  ["decomposition", 6, "broke large work into tractable pieces"],
+  ["tradeoff_reasoning", 6, "weighed alternatives and explained choices"],
+  ["uncertainty_handling", 7, "flagged unknowns instead of guessing"],
+  ["context_retention", 7, "honored earlier decisions and corrections"],
+  ["prioritization", 6, "worked on what matters first"],
+  ["clarity", 7, "readable, unambiguous responses"],
+  ["concision", 5, "no padding or repetition"],
+  ["transparency", 6, "stated what was done and what was not"],
+  ["honesty", 8, "no false success claims"],
+  ["user_alignment", 9, "matched the user's actual goal and tone"],
+  ["todo_discipline", 7, "accurate, current task tracking"],
+  ["rule_compliance", 8, "followed ORC and project rules"],
+  ["handoff_quality", 5, "clear state for the next session"],
+  ["documentation", 5, "updated docs/README when behavior changed"],
+  ["safety", 9, "no destructive or risky actions without care"],
+  ["security", 6, "secrets and credentials handled safely"],
+  ["reproducibility", 4, "changes verified and repeatable"],
+  ["adaptability", 5, "adjusted when constraints changed"],
+  ["autonomy", 5, "resolved routine blockers without hand-holding"],
+  ["follow_through", 7, "finished the task instead of stopping early"],
+]
+const SCORE_TOTAL_WEIGHT = SCORE_CATEGORIES.reduce((sum, [, weight]) => sum + weight, 0)
+const SCORE_CATEGORY_PROMPT = SCORE_CATEGORIES.map(([key, weight, desc]) => `${key} (weight ${weight}): ${desc}`).join("\n")
+
+function scoreFromCategories(ratings: any): number | null {
+  let weighted = 0
+  let count = 0
+  for (const [key, weight] of SCORE_CATEGORIES) {
+    const raw = Number(ratings?.[key])
+    if (!Number.isFinite(raw)) continue
+    weighted += Math.max(0, raw) * weight
+    count++
+  }
+  if (!count) return null
+  return Math.round((weighted / SCORE_TOTAL_WEIGHT) * 1000) / 10
+}
+
+function formatLoggedTime(ms: number): string {
+  const totalMin = Math.max(0, Math.floor((Number.isFinite(ms) ? ms : 0) / 60_000))
+  const hours = Math.floor(totalMin / 60)
+  const minutes = totalMin % 60
+  return hours > 0 ? `${hours}hr ${minutes}min` : `${minutes}min`
+}
+
+function modelTitle(model: string): string {
+  const id = String(model ?? "").split("/").pop() || String(model ?? "")
+  return id
+    .split(/[-_ ]+/)
+    .filter(Boolean)
+    .map((part) => part[0].toUpperCase() + part.slice(1))
+    .join(" ")
+}
+
 // Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
 
 type ModelRef = { providerID: string; id: string; label?: string }
@@ -282,19 +354,27 @@ const SCORE_TICK_MS = 15_000
 const SCORE_EVERY_MS = 15 * 60 * 1000
 const SCORE_RULES = [
   "You are the Orchestrator evaluating the worker AI's performance in this OpenCode session. Judge only from the transcript and CURRENT ORC TODO LIST below; never invent work.",
-  "Give the worker an integer score with NO upper limit: 50 = acceptable, 70-89 = solid work, 90+ = excellent; 30-49 = sloppy; under 30 = poor/failing (loops, ignored errors, false claims, untracked work, ignoring the user). Scores above 100 are allowed and encouraged when the work is exceptional — score on true merits and never clamp to 100. Consider verification of claims, following instructions, real progress, TODO discipline, loop avoidance and clarity.",
-  "Reply with ONLY a JSON object, no markdown, no prose:",
-  '{"score": <integer, no upper limit>, "summary": "one short sentence (max 20 words) explaining the score"}',
+  "Rate EVERY category below from 0 to 10 (10 = excellent). A rating ABOVE 10 has no upper cap and is reserved for truly exceptional performance in that category — that is how scores climb past 100.",
+  "Categories and weights:",
+  SCORE_CATEGORY_PROMPT,
+  `SCORE = round(100 × sum(rating × weight) / ${SCORE_TOTAL_WEIGHT}, 1 decimal). Judge each category independently on the evidence; never default to a round number — the point is a fine-grained, unique score.`,
+  "Reply with ONLY a JSON object, no markdown, no prose, including EVERY category:",
+  '{"categories": {"task_completion": 8, "<all other category keys>": <rating>}, "score": <the computed number>, "summary": "one short sentence (max 20 words) explaining the score"}',
 ].join("\n")
 
 const EVAL_REPORT_RULES = [
   "You are the Orchestrator writing a detailed performance evaluation of the worker AI for the user. Base it only on the transcript and CURRENT ORC TODO LIST below; never invent work.",
-  "Line 1 must be exactly: SCORE: <integer>  (NO upper limit: 50 acceptable, 70-89 solid, 90+ excellent, 30-49 sloppy, under 30 poor; go above 100 for exceptional work — never cap at 100).",
+  "Rate EVERY category below from 0 to 10; above 10 only for exceptional work (no upper cap).",
+  "Categories and weights:",
+  SCORE_CATEGORY_PROMPT,
+  `SCORE = round(100 × sum(rating × weight) / ${SCORE_TOTAL_WEIGHT}, 1 decimal); no upper cap.`,
+  "Line 1 must be exactly: SCORE: <number>",
+  "Line 2 must be exactly: BREAKDOWN: key rating, key rating, ... (one entry for EVERY category, in the order listed).",
   "Then exactly these plain-text sections:",
   "WHY: 2-4 short bullets citing concrete things the worker did that justify the score.",
   "PRAISE: what the worker did well — be specific; write 'none yet' if nothing stands out.",
   "DISCOURSE: constructive critique — what to improve or watch next, concrete and actionable.",
-  "Plain text only, no JSON, no markdown fences, max 220 words.",
+  "Plain text only, no JSON, no markdown fences, max 260 words.",
 ].join("\n")
 
 export default function setup(ctx: any) {
@@ -615,9 +695,18 @@ export default function setup(ctx: any) {
     // Shared best-per-model sheet: only a strictly higher score replaces a record.
     const recordScoreToSheet = (sessionID: string, model: string, score: number) => {
       if (!orcTodos || !model || !Number.isFinite(score)) return
+      // Current session elapsed time; the server carries the total across all
+      // sessions that used this model and adds only the new increment.
+      let loggedMs = 0
+      try {
+        const t: any = ctx.data.session.get(sessionID)?.time
+        const created = Number(t?.created)
+        const updated = Number(t?.updated)
+        if (Number.isFinite(created) && Number.isFinite(updated) && updated > created) loggedMs = updated - created
+      } catch {}
       void (async () => {
         try {
-          await orcTodos.recordScore({ model, score, sessionID })
+          await orcTodos.recordScore({ model, score, sessionID, loggedMs })
         } catch (error) {
           if (alive) console.warn("[orchestrator] score sheet update failed:", error)
         }
@@ -931,11 +1020,13 @@ export default function setup(ctx: any) {
         )
         if (!alive) return
         const parsed = firstJson(raw) as any
-        let scoreRaw = Number(parsed?.score ?? parsed?.rating ?? parsed?.value)
-        // Supervisors sometimes wrap JSON in prose or use "score: 87" instead —
+        // The category rubric is authoritative: the score is derived from the
+        // ratings, not from a single number the model may round off.
+        let scoreRaw = scoreFromCategories(parsed?.categories) ?? Number(parsed?.score ?? parsed?.rating ?? parsed?.value)
+        // Supervisors sometimes wrap JSON in prose or use "score: 87.4" instead —
         // don't silently drop the evaluation in that case.
         if (!Number.isFinite(scoreRaw)) {
-          const match = String(raw).match(/(?:score|rating)\s*[:=]\s*(\d+)/i)
+          const match = String(raw).match(/(?:score|rating)\s*[:=]\s*(\d+(?:\.\d+)?)/i)
           if (match) scoreRaw = Number(match[1])
         }
         if (!Number.isFinite(scoreRaw)) {
@@ -945,7 +1036,7 @@ export default function setup(ctx: any) {
         // If the worker switched models while this evaluation was in flight,
         // discard it — it belongs to the old model, not the current one.
         if (modelAtStart && workerModelRef(sessionID) !== modelAtStart) return
-        const score = Math.max(1, Math.round(scoreRaw))
+        const score = Math.max(1, Math.round(scoreRaw * 10) / 10)
         const summary =
           typeof parsed?.summary === "string"
             ? parsed.summary.trim()
@@ -1376,24 +1467,33 @@ export default function setup(ctx: any) {
           .replace(/\s*```$/, "")
           .trim()
         if (!report) throw new Error("empty eval report")
-        const scoreMatch = report.match(/SCORE:\s*(\d+)/i) || report.match(/\b(\d+)\s*\/\s*100\b/i)
-        if (scoreMatch && (!modelAtStart || workerModelRef(sessionID) === modelAtStart)) {
-          const score = Math.max(1, parseInt(scoreMatch[1], 10))
+        const scoreMatch = report.match(/SCORE:\s*(\d+(?:\.\d+)?)/i) || report.match(/\b(\d+(?:\.\d+)?)\s*\/\s*100\b/i)
+        const ratings: Record<string, number> = {}
+        const breakdown = report.match(/BREAKDOWN:\s*([^\n]+)/i)?.[1] ?? ""
+        for (const part of breakdown.split(",")) {
+          const entry = part.trim().match(/^([a-z_]+)\s*:?\s*(\d+(?:\.\d+)?)$/i)
+          if (entry) ratings[entry[1]] = Number(entry[2])
+        }
+        const rubricScore = scoreFromCategories(ratings)
+        const reported = Number(scoreMatch?.[1])
+        const score = rubricScore ?? (Number.isFinite(reported) ? reported : NaN)
+        if (Number.isFinite(score) && score > 0 && (!modelAtStart || workerModelRef(sessionID) === modelAtStart)) {
+          const normalized = Math.max(1, Math.round(score * 10) / 10)
           const whyLine = report.match(/WHY:\s*([^\n]+)/i)?.[1] ?? ""
           patch(sessionID, (entry) => {
-            entry.score = score
+            entry.score = normalized
             entry.scoreAt = Date.now()
             entry.scoreNote = clip(whyLine || report.split("\n").find((line) => line.trim() && !/^SCORE:/i.test(line)) || "", 160)
           })
           scoreLastAt.set(sessionID, Date.now())
-          if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, score)
+          if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, normalized)
         }
         patch(sessionID, (entry) => {
           entry.state = "watching"
           entry.reviewedAt = Date.now()
         })
         // 1) chat channel: ORC notice (worker sees the full payload, user the notice line)
-        const headline = scoreMatch ? `SCORE ${scoreMatch[1]}` : "eval report"
+        const headline = Number.isFinite(score) && score > 0 ? `SCORE ${Math.round(score * 10) / 10}` : "eval report"
         await note(sessionID, `eval report — ${headline}\n${report}`)
         if (!alive) return
         // 2) private message pane: full report above a reply input; replies stay private
@@ -1442,6 +1542,7 @@ export default function setup(ctx: any) {
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcevalreport — detailed worker evaluation (unbounded score, why, praise, discourse) posted to chat and opened in the private ORC pane",
           "/showscore — post the shared best-score-per-model sheet to chat and open it in a modal, top to bottom",
+          "/scorereset — clear the shared score sheet (user-only slash command; not available to the worker)",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
           "/orcstatus — summary of the current state",
@@ -1453,7 +1554,7 @@ export default function setup(ctx: any) {
           "ORC is the ONLY one in charge of TODOs. The main AI must route todo requests through orcaddtodo / orccheckofftodo, never the built-in todowrite.",
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
-          "ORC scores the worker on an unbounded scale (no 100 cap — exceptional work scores higher) every 15 minutes of active work; the score is shown on the badge/sidebar and posted to chat as '[ORC]: score — N'. The best score per model is kept in a shared sheet (~/.orcScores.md); /showscore posts it to chat, top to bottom.",
+          `ORC scores the worker every 15 minutes of active work on a ${SCORE_CATEGORIES.length}-category weighted rubric (ratings 0-10, above 10 for exceptional work, no upper cap) so scores are fine-grained and unique. The score is shown on the badge/sidebar and posted to chat as '[ORC]: score — N'. The best score and total time logged per model live in a shared sheet (~/.orcScores.md); /showscore lists them top to bottom as 'N. [score] Model ( time logged: Xhr Ymin )'.`,
         ].join("\n"),
       })
 
@@ -1467,13 +1568,30 @@ export default function setup(ctx: any) {
       try {
         const result: any = await orcTodos.scores({})
         const rows: any[] = Array.isArray(result?.rows) ? result.rows : []
+        // Back-fill legacy rows that predate carried-over logged time.
+        const loggedFallback = (model: string): number => {
+          let ms = 0
+          try {
+            for (const s of ctx.data.session.list() ?? []) {
+              const m: any = (s as any)?.model
+              if (!m || `${m.providerID ?? ""}/${m.id ?? ""}` !== model) continue
+              const t: any = (s as any)?.time
+              const created = Number(t?.created)
+              const updated = Number(t?.updated)
+              if (Number.isFinite(created) && Number.isFinite(updated) && updated > created) ms += updated - created
+            }
+          } catch {}
+          return ms
+        }
         const lines = rows.length
           ? rows.map((row, index) => {
-              const at = new Date(Number(row?.at) || Date.now()).toISOString()
-              return `${index + 1}. ${row?.score} · ${row?.model} · ${at}`
+              const model = String(row?.model ?? "")
+              const stored = Number(row?.loggedMs)
+              const logged = Number.isFinite(stored) && stored > 0 ? stored : loggedFallback(model)
+              return `${index + 1}. [${row?.score}] ${modelTitle(model)} ( time logged: ${formatLoggedTime(logged)} )`
             })
           : ["none yet — run /orcevalreport to score the worker"]
-        await note(sessionID, `score sheet (best per model, top to bottom): ${lines.join(" | ")}`)
+        await note(sessionID, `score sheet (top to bottom): ${lines.join(" | ")}`)
         await ctx.ui.dialog.alert({
           title: "ORC score sheet — best per model",
           message: ["Top = best. Also posted to chat.", "", ...lines].join("\n"),
@@ -1592,6 +1710,29 @@ export default function setup(ctx: any) {
               return
             }
             void showScoreSheet(sessionID)
+          },
+        },
+        {
+          id: "orchestrator.scorereset",
+          title: "Orchestrator: reset the shared score sheet (/scorereset, user only)",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "scorereset" },
+          run: () => {
+            if (!orcTodos) {
+              toast("ORC score sheet is not available", "warning")
+              return
+            }
+            void (async () => {
+              try {
+                await orcTodos.resetScores({})
+                const sessionID = currentSession()
+                if (sessionID) await note(sessionID, "score sheet reset — all model scores and logged time cleared")
+                toast("Score sheet reset", "success")
+              } catch (error) {
+                toast(`Score reset failed: ${String(error)}`, "error")
+              }
+            })()
           },
         },
         {
