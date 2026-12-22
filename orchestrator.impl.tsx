@@ -748,6 +748,9 @@ export default function setup(ctx: any) {
     const lastActiveAt = new Map<string, number>()
     // Periodic worker evaluation (unbounded score every 15 min of active work)
     const scoreLastAt = new Map<string, number>()
+    // Latest real worker movement already covered by a score. A 15-min tick with
+    // no new movement is skipped — no supervisor call, no chat note, no tokens.
+    const lastScoredMoveAt = new Map<string, number>()
     const scoreBusy = new Set<string>()
     // Model the score belongs to. A score is only valid for the model that was
     // evaluated; switching models resets it to None so no score carries over.
@@ -795,6 +798,7 @@ export default function setup(ctx: any) {
         entry.scoreNote = ""
       })
       scoreLastAt.delete(sessionID)
+      lastScoredMoveAt.delete(sessionID)
       firstScoreDone.delete(sessionID)
     }
 
@@ -809,6 +813,7 @@ export default function setup(ctx: any) {
       lastCorrection.clear()
       lastActiveAt.clear()
       scoreLastAt.clear()
+      lastScoredMoveAt.clear()
       scoreBusy.clear()
       scoredModel.clear()
       updateLive((draft: any) => {
@@ -1172,9 +1177,16 @@ export default function setup(ctx: any) {
         if (!active && !bootScore) continue
         const decision = scoreCadence({ last, now, active: true, intervalMs: SCORE_EVERY_MS })
         if (!decision.evaluate) continue
-        if (busy.has(id) || scoreBusy.has(id)) continue
+        // Consume the tick even when we skip: a quiet interval must not retry
+        // every 15 seconds and burn supervisor tokens for nothing.
         scoreLastAt.set(id, decision.last ?? now)
         firstScoreDone.add(id)
+        if (busy.has(id) || scoreBusy.has(id)) continue
+        // Nothing new since the last report (no user message and no tool-using
+        // assistant step) => no evaluation, no chat post, zero tokens.
+        const moveAt = latestWorkerMoveAt(id)
+        if (!bootScore && moveAt <= (lastScoredMoveAt.get(id) ?? 0)) continue
+        lastScoredMoveAt.set(id, moveAt)
         void evaluateWorker(id)
       }
     }
@@ -1569,6 +1581,7 @@ export default function setup(ctx: any) {
             entry.scoreNote = clip(whyLine || report.split("\n").find((line) => line.trim() && !/^SCORE:/i.test(line)) || "", 160)
           })
           scoreLastAt.set(sessionID, Date.now())
+          lastScoredMoveAt.set(sessionID, latestWorkerMoveAt(sessionID))
           if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, normalized, ratings, whyLine || "eval report")
         }
         patch(sessionID, (entry) => {
