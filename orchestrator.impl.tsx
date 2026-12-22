@@ -136,6 +136,12 @@ function escapeHtml(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => map[ch])
 }
 
+// Rating heat scale: 1 = red, 20+ = blue, blended through the middle.
+function ratingRgb(rating: number): [number, number, number] {
+  const t = Math.max(0, Math.min(1, (rating - 1) / 19))
+  return [Math.round(220 - t * 160), Math.round(60 + t * 60), Math.round(60 + t * 180)]
+}
+
 // Write a self-contained page to the home dir and open it in the default
 // browser. Bypasses the TUI dialog height limit for long lists (rubric/help).
 function openHtmlPage(fileName: string, title: string, bodyHtml: string, styles = ""): string {
@@ -1723,11 +1729,16 @@ export default function setup(ctx: any) {
         )
         const tableRows = SCORE_CATEGORIES.map(([key, weight, desc], index) => {
           const rating = Number(ratings[key])
-          const shown = Number.isFinite(rating) ? `${rating}/20` : "—"
-          return `<tr><td>${index + 1}</td><td><code>${escapeHtml(key)}</code></td><td>${weight}</td><td>${escapeHtml(desc)}</td><td>${escapeHtml(shown)}</td></tr>`
+          const has = Number.isFinite(rating)
+          const [r, g, b] = ratingRgb(has ? rating : 1)
+          const solid = has ? `rgb(${r},${g},${b})` : "#777"
+          const faint = has ? `rgba(${r},${g},${b},0.16)` : "transparent"
+          const shown = has ? `${rating}/20` : "—"
+          return `<tr style="border-left:4px solid ${solid}"><td>${index + 1}</td><td><code>${escapeHtml(key)}</code></td><td>${weight}</td><td>${escapeHtml(desc)}</td><td style="color:${solid};background:${faint};font-weight:bold">${escapeHtml(shown)}</td></tr>`
         }).join("\n")
         const bodyHtml = [
           `<p class="note">${escapeHtml(cardHeader)}</p>`,
+          '<p class="note">Rating color: <span style="color:rgb(220,60,60);font-weight:bold">red = lowest (1)</span> → <span style="color:rgb(60,120,240);font-weight:bold">blue = highest (20+)</span>. Unrated rows are grey.</p>',
           row?.summary ? `<h2>Latest summary</h2><p>${escapeHtml(row.summary)}</p>` : "",
           "<h2>Rubric — each category rated 1-20 (above 20 only for exceptional work)</h2>",
           `<table><thead><tr><th>#</th><th>Category</th><th>Weight</th><th>What it measures</th><th>Latest rating</th></tr></thead><tbody>${tableRows}</tbody></table>`,
