@@ -27,7 +27,9 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orccheck` - review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
 - `/orcevalreport` — detailed worker evaluation: `SCORE: n` plus a `BREAKDOWN:` of every rubric category, then WHY (evidence), PRAISE and DISCOURSE (constructive critique); posted to the chat as an ORC notice **and** opened in the private replyable ORC pane (replies there stay private)
-- `/showscore` (alias `/orcscores`) — posts the shared best-score-per-model sheet to chat **and** opens a modal; each row is `1. [91] Hy4 flash ( time logged: 3hr 43min )` — no timestamps
+- `/showscore` (alias `/orcscores`) — posts the shared running-average-per-model sheet to chat **and** opens a modal; each row is `1. [91] Hy4 flash ( time logged: 3hr 43min )` — no timestamps
+- `/orcshowcata` — lists all 35 rubric categories and the current model's latest report card: a compact line in chat plus a **full HTML page opened in your browser** (`~/.orcShowCata.html`), so no rows are clipped by the TUI dialog height
+- `/orchelp` — full command help in chat and in a browser page (`~/.orcHelp.html`) instead of a cut-off modal
 - `/scorereset` — **user-only** slash command: clears the shared score sheet and `~/.orcScores.md` immediately; the worker AI has no tool or RPC access to this
 - `/orcmsg <msg>` (alias `/om`) — send a message directly to the supervisor; its reply opens in a replyable popup so you can keep talking from the same modal (Esc or empty submit closes). Never injected into the Worker's transcript
 - `/orcchat` — open a private back-and-forth chat modal with the supervisor; each reply shows above the input, history is kept for the chat session, and nothing enters the transcript

@@ -2,8 +2,10 @@
 import { createEffect, createSignal, onCleanup } from "solid-js"
 import { RGBA } from "@opentui/core"
 import { readFileSync, writeFileSync } from "node:fs"
+import { spawn } from "node:child_process"
+import { homedir } from "node:os"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { OrcTodos } from "./rpc"
 
 // NOTE: the todo ordering/cadence helpers below are INLINED copies of
@@ -127,6 +129,44 @@ function modelTitle(model: string): string {
     .filter(Boolean)
     .map((part) => part[0].toUpperCase() + part.slice(1))
     .join(" ")
+}
+
+function escapeHtml(value: unknown): string {
+  const map: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => map[ch])
+}
+
+// Write a self-contained page to the home dir and open it in the default
+// browser. Bypasses the TUI dialog height limit for long lists (rubric/help).
+function openHtmlPage(fileName: string, title: string, bodyHtml: string, styles = ""): string {
+  const file = path.join(homedir(), fileName)
+  const html = [
+    "<!doctype html><html><head><meta charset=\"utf-8\">",
+    `<title>${escapeHtml(title)}</title>`,
+    "<style>",
+    "body{background:#161719;color:#e6e6e6;font:14px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;margin:24px auto;max-width:1100px;padding:0 18px}",
+    "h1{font-size:20px;margin:0 0 12px;color:#fff}h2{font-size:16px;margin:22px 0 8px;color:#c8c8c8}",
+    "table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #333;padding:5px 8px;text-align:left;vertical-align:top}",
+    "th{color:#9cdcfe}code{color:#dcdcaa}.note{color:#999;margin:6px 0 14px}pre{white-space:pre-wrap}",
+    styles,
+    "</style></head><body>",
+    `<h1>${escapeHtml(title)}</h1>`,
+    bodyHtml,
+    "</body></html>",
+  ].join("\n")
+  writeFileSync(file, html, "utf8")
+  const url = pathToFileURL(file).toString()
+  const launch = (command: string, args: string[]) => {
+    try {
+      const child = spawn(command, args, { detached: true, stdio: "ignore" })
+      child.on("error", () => {})
+      child.unref()
+    } catch {}
+  }
+  if (process.platform === "win32") launch("cmd", ["/c", "start", "", url])
+  else if (process.platform === "darwin") launch("open", [url])
+  else launch("xdg-open", [url])
+  return file
 }
 
 // Orchestrator supervisor: watches this session's turns with a separately picked (and separately logged-in) model, steps in with a visible correction when the main model loops, drifts or claims unverified success, and reports every vital on a live badge bar above the composer.
@@ -1567,10 +1607,8 @@ export default function setup(ctx: any) {
       return route?.type === "session" ? route.sessionID : undefined
     }
 
-    const showHelp = () =>
-      ctx.ui.dialog.alert({
-        title: "Orchestrator supervisor",
-        message: [
+    const showHelp = () => {
+      const text = [
           "/orcon — reload the plugin from source (code changes take effect)",
           "/orcoff — completely unload the plugin",
           "/orcmodel [provider/model] - pick the supervisor model (own login); no argument opens the picker",
@@ -1579,7 +1617,7 @@ export default function setup(ctx: any) {
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcevalreport — detailed worker evaluation (unbounded score, why, praise, discourse) posted to chat and opened in the private ORC pane",
           "/showscore — post the shared running-average-per-model sheet to chat and open it in a modal, highest average first",
-          "/orcshowcata — list all 35 rubric categories and the current model's most recent report card (chat + modal)",
+          "/orcshowcata — list all 35 rubric categories and the current model's report card (chat + browser page)",
           "/scorereset — clear the shared score sheet (user-only slash command; not available to the worker)",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
@@ -1587,14 +1625,23 @@ export default function setup(ctx: any) {
           "/orctodoon — ORC takes sole control of TODOs (hides built-in todowrite, shows ORC list in right pane)",
           "/orctodooff — restore the built-in todo tool and hide ORC's list",
           "/regorc — enter your access token",
-          "/orchelp — this help",
+          "/orchelp — full help in chat and a browser page (no cut-off)",
           "",
           "ORC is the ONLY one in charge of TODOs. The main AI must route todo requests through orcaddtodo / orccheckofftodo, never the built-in todowrite.",
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
           `ORC scores the worker every 15 minutes of active work on a ${SCORE_CATEGORIES.length}-category weighted rubric (each rated 1-20; above 20 only for exceptional work) so scores are fine-grained and unique. The latest evaluation is shown on the badge/sidebar and posted to chat as '[ORC]: score — N'. The shared sheet (~/.orcScores.md) ranks models by their RUNNING AVERAGE across all evaluations, so a single good night cannot hold the top spot; it also keeps the single peak, total time logged per model, and the latest report card. /showscore lists 'N. [average] Model ( time logged: Xhr Ymin )' highest average first; /orcshowcata lists the rubric plus that model's latest category ratings; /scorereset (user only) clears it all.`,
-        ].join("\n"),
-      })
+      ].join("\n")
+      try {
+        const file = openHtmlPage(".orcHelp.html", "Orchestrator supervisor — help", `<pre>${escapeHtml(text)}</pre>`)
+        toast(`Full help opened in browser: ${file}`, "success")
+      } catch (error) {
+        toast(`Could not open help page: ${String(error)}`, "error")
+        ctx.ui.dialog.alert({ title: "Orchestrator supervisor", message: text })
+      }
+      const sessionID = currentSession()
+      if (sessionID) void note(sessionID, text)
+    }
 
     // Shared best-per-model score sheet: /showscore posts it to chat as an ORC
     // notice AND opens a modal with the same top-to-bottom list.
@@ -1651,29 +1698,29 @@ export default function setup(ctx: any) {
         const rows: any[] = Array.isArray(result?.rows) ? result.rows : []
         const ref = workerModelRef(sessionID)
         const row = rows.find((r) => String(r?.model ?? "") === ref) ?? rows[0]
-        const categoryLines = SCORE_CATEGORIES.map(
-          ([key, weight, desc], index) => `${index + 1}. ${key} (weight ${weight}) — ${desc}`,
-        )
         const ratings = row?.ratings && typeof row.ratings === "object" ? row.ratings : {}
-        const cardLines = SCORE_CATEGORIES.map(([key]) => {
-          const rating = Number(ratings[key])
-          return `${key} ${Number.isFinite(rating) ? `${rating}/20` : "—"}`
-        })
         const cardHeader = row
           ? `${modelTitle(String(row.model))} — average ${row.score} over ${row.samples} report(s), peak ${row.best}, last report ${new Date(Number(row.at) || Date.now()).toISOString()}`
           : "no report card yet — run /orcevalreport"
-        const message = [
-          `Rubric — ${SCORE_CATEGORIES.length} categories, each rated 1-20 (above 20 only for exceptional work):`,
-          "",
-          ...categoryLines,
-          "",
-          "Recent report card:",
-          cardHeader,
-          ...(row ? cardLines : []),
-          ...(row?.summary ? ["", `Summary: ${row.summary}`] : []),
+        // Short chat line; the full 35-row table goes to the browser page so
+        // nothing is clipped by the TUI dialog height.
+        await note(
+          sessionID,
+          `orcshowcata — ${SCORE_CATEGORIES.length} categories: ${SCORE_CATEGORIES.map(([key, weight]) => `${key}(${weight})`).join(", ")} · ${cardHeader}`,
+        )
+        const tableRows = SCORE_CATEGORIES.map(([key, weight, desc], index) => {
+          const rating = Number(ratings[key])
+          const shown = Number.isFinite(rating) ? `${rating}/20` : "—"
+          return `<tr><td>${index + 1}</td><td><code>${escapeHtml(key)}</code></td><td>${weight}</td><td>${escapeHtml(desc)}</td><td>${escapeHtml(shown)}</td></tr>`
+        }).join("\n")
+        const bodyHtml = [
+          `<p class="note">${escapeHtml(cardHeader)}</p>`,
+          row?.summary ? `<h2>Latest summary</h2><p>${escapeHtml(row.summary)}</p>` : "",
+          "<h2>Rubric — each category rated 1-20 (above 20 only for exceptional work)</h2>",
+          `<table><thead><tr><th>#</th><th>Category</th><th>Weight</th><th>What it measures</th><th>Latest rating</th></tr></thead><tbody>${tableRows}</tbody></table>`,
         ].join("\n")
-        await note(sessionID, `orcshowcata — ${message}`)
-        await ctx.ui.dialog.alert({ title: "ORC categories & report card", message })
+        const file = openHtmlPage(".orcShowCata.html", "ORC categories & report card", bodyHtml)
+        toast(`Rubric opened in browser: ${file}`, "success")
       } catch (error) {
         toast(`Category list failed: ${String(error)}`, "error")
       }
