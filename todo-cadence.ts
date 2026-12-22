@@ -1,4 +1,4 @@
-// Pure cadence decision for the periodic ORC worker evaluation (score 1-100).
+// Pure cadence decision for the periodic ORC worker evaluation (unbounded score, no 100 cap).
 // Lives in its own module so /orcon's module-cache reload never mixes a fresh
 // impl with a stale cached todo-order.ts.
 /** Only a strictly higher score replaces the shared best-per-model record. */

@@ -132,7 +132,7 @@ export default Plugin.define({
           if (!model || !Number.isFinite(score) || !Number.isFinite(at)) continue
           scoreRows[model] = {
             model,
-            score: Math.max(1, Math.min(100, Math.round(score))),
+            score: Math.max(1, Math.round(score)),
             at,
             sessionID: typeof r?.sessionID === "string" ? r.sessionID : "",
           }
@@ -160,7 +160,7 @@ export default Plugin.define({
           scoreRows = { ...savedScores.byModel, ...scoreRows }
         }
       } catch {}
-      const normalized = Math.max(1, Math.min(100, Math.round(value)))
+      const normalized = Math.max(1, Math.round(value))
       const previous = scoreRows[key]?.score
       const updated = isBetterScore(previous, normalized)
       const at = Date.now()

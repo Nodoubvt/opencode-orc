@@ -74,6 +74,13 @@ test("shared score sheet: only a strictly higher score replaces the record", () 
   expect(isBetterScore(87, 42)).toBe(false)
 })
 
+test("shared score sheet: scores are unbounded — above 100 still replaces", () => {
+  expect(isBetterScore(100, 101)).toBe(true)
+  expect(isBetterScore(82, 150)).toBe(true)
+  expect(isBetterScore(150, 150)).toBe(false)
+  expect(isBetterScore(150, 120)).toBe(false)
+})
+
 test("score cadence: first active tick evaluates immediately (does not wait 15 min)", () => {
   const first = scoreCadence({ last: undefined, now: 1_000_000, active: true, intervalMs: 900_000 })
   expect(first.evaluate).toBe(true)

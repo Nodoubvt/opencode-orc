@@ -57,7 +57,7 @@ type LiveEntry = {
   capLeft: number
   capped: boolean
   error: string
-  // Periodic worker evaluation (1-100, every 15 min of active work)
+  // Periodic worker evaluation (unbounded score, every 15 min of active work)
   score: number
   scoreAt: number
   scoreNote: string
@@ -278,18 +278,18 @@ const DIRECT_RULES = [
 const IDLE_GRACE_MS = 90_000
 const SCORE_TICK_MS = 15_000
 
-// Worker evaluation: ORC scores the worker 1-100 every 15 minutes of active work.
+// Worker evaluation: ORC scores the worker on an unbounded scale every 15 minutes of active work.
 const SCORE_EVERY_MS = 15 * 60 * 1000
 const SCORE_RULES = [
   "You are the Orchestrator evaluating the worker AI's performance in this OpenCode session. Judge only from the transcript and CURRENT ORC TODO LIST below; never invent work.",
-  "Give the worker a score from 1 to 100: 50 = acceptable, 70-89 = solid work, 90-100 = excellent; 30-49 = sloppy; under 30 = poor/failing (loops, ignored errors, false claims, untracked work, ignoring the user). Consider verification of claims, following instructions, real progress, TODO discipline, loop avoidance and clarity.",
+  "Give the worker an integer score with NO upper limit: 50 = acceptable, 70-89 = solid work, 90+ = excellent; 30-49 = sloppy; under 30 = poor/failing (loops, ignored errors, false claims, untracked work, ignoring the user). Scores above 100 are allowed and encouraged when the work is exceptional — score on true merits and never clamp to 100. Consider verification of claims, following instructions, real progress, TODO discipline, loop avoidance and clarity.",
   "Reply with ONLY a JSON object, no markdown, no prose:",
-  '{"score": 1-100, "summary": "one short sentence (max 20 words) explaining the score"}',
+  '{"score": <integer, no upper limit>, "summary": "one short sentence (max 20 words) explaining the score"}',
 ].join("\n")
 
 const EVAL_REPORT_RULES = [
   "You are the Orchestrator writing a detailed performance evaluation of the worker AI for the user. Base it only on the transcript and CURRENT ORC TODO LIST below; never invent work.",
-  "Line 1 must be exactly: SCORE: <number>/100  (same scale: 50 acceptable, 70-89 solid, 90-100 excellent, 30-49 sloppy, under 30 poor).",
+  "Line 1 must be exactly: SCORE: <integer>  (NO upper limit: 50 acceptable, 70-89 solid, 90+ excellent, 30-49 sloppy, under 30 poor; go above 100 for exceptional work — never cap at 100).",
   "Then exactly these plain-text sections:",
   "WHY: 2-4 short bullets citing concrete things the worker did that justify the score.",
   "PRAISE: what the worker did well — be specific; write 'none yet' if nothing stands out.",
@@ -598,7 +598,7 @@ export default function setup(ctx: any) {
     const lastCorrection = new Map<string, { key: string; at: number }>()
     // Activity tracking (used only by scoring; no auto-nudging).
     const lastActiveAt = new Map<string, number>()
-    // Periodic worker evaluation (score 1-100 every 15 min of active work)
+    // Periodic worker evaluation (unbounded score every 15 min of active work)
     const scoreLastAt = new Map<string, number>()
     const scoreBusy = new Set<string>()
     // Model the score belongs to. A score is only valid for the model that was
@@ -911,7 +911,7 @@ export default function setup(ctx: any) {
       return running || recentlyMoved || now - (lastActiveAt.get(id) ?? 0) < IDLE_GRACE_MS
     }
 
-    // ORC evaluates the worker: score 1-100 + one-line summary, every 15 minutes
+    // ORC evaluates the worker: unbounded score + one-line summary, every 15 minutes
     // of active work. Stored on the live badge entry (score/scoreAt/scoreNote).
     const evaluateWorker = async (sessionID: string) => {
       const model = modelOf()
@@ -935,7 +935,7 @@ export default function setup(ctx: any) {
         // Supervisors sometimes wrap JSON in prose or use "score: 87" instead —
         // don't silently drop the evaluation in that case.
         if (!Number.isFinite(scoreRaw)) {
-          const match = String(raw).match(/(?:score|rating)\s*[:=]\s*(\d{1,3})/i)
+          const match = String(raw).match(/(?:score|rating)\s*[:=]\s*(\d+)/i)
           if (match) scoreRaw = Number(match[1])
         }
         if (!Number.isFinite(scoreRaw)) {
@@ -945,7 +945,7 @@ export default function setup(ctx: any) {
         // If the worker switched models while this evaluation was in flight,
         // discard it — it belongs to the old model, not the current one.
         if (modelAtStart && workerModelRef(sessionID) !== modelAtStart) return
-        const score = Math.max(1, Math.min(100, Math.round(scoreRaw)))
+        const score = Math.max(1, Math.round(scoreRaw))
         const summary =
           typeof parsed?.summary === "string"
             ? parsed.summary.trim()
@@ -960,7 +960,7 @@ export default function setup(ctx: any) {
         if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, score)
         // Chat output for the periodic evaluation (the on-demand evalReport
         // already posts its full report with the score line).
-        await note(sessionID, `score — ${score}/100 · ${clip(summary || "evaluation complete", 160)}`)
+        await note(sessionID, `score — ${score} · ${clip(summary || "evaluation complete", 160)}`)
       } catch (error) {
         if (alive) console.warn("[orchestrator] worker evaluation failed:", error)
       } finally {
@@ -1376,9 +1376,9 @@ export default function setup(ctx: any) {
           .replace(/\s*```$/, "")
           .trim()
         if (!report) throw new Error("empty eval report")
-        const scoreMatch = report.match(/SCORE:\s*(\d{1,3})\s*\/\s*100/i) || report.match(/\b(\d{1,3})\s*\/\s*100\b/)
+        const scoreMatch = report.match(/SCORE:\s*(\d+)/i) || report.match(/\b(\d+)\s*\/\s*100\b/i)
         if (scoreMatch && (!modelAtStart || workerModelRef(sessionID) === modelAtStart)) {
-          const score = Math.max(1, Math.min(100, parseInt(scoreMatch[1], 10)))
+          const score = Math.max(1, parseInt(scoreMatch[1], 10))
           const whyLine = report.match(/WHY:\s*([^\n]+)/i)?.[1] ?? ""
           patch(sessionID, (entry) => {
             entry.score = score
@@ -1393,7 +1393,7 @@ export default function setup(ctx: any) {
           entry.reviewedAt = Date.now()
         })
         // 1) chat channel: ORC notice (worker sees the full payload, user the notice line)
-        const headline = scoreMatch ? `SCORE ${scoreMatch[1]}/100` : "eval report"
+        const headline = scoreMatch ? `SCORE ${scoreMatch[1]}` : "eval report"
         await note(sessionID, `eval report — ${headline}\n${report}`)
         if (!alive) return
         // 2) private message pane: full report above a reply input; replies stay private
@@ -1440,7 +1440,7 @@ export default function setup(ctx: any) {
           "/orcflush [all] - flush ORC memory (review history, steer caps, live counters; 'all' also resets .orcAgents.md and .orchistory to templates)",
           "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
-          "/orcevalreport — detailed worker evaluation (score 1-100, why, praise, discourse) posted to chat and opened in the private ORC pane",
+          "/orcevalreport — detailed worker evaluation (unbounded score, why, praise, discourse) posted to chat and opened in the private ORC pane",
           "/showscore — post the shared best-score-per-model sheet to chat and open it in a modal, top to bottom",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
@@ -1453,7 +1453,7 @@ export default function setup(ctx: any) {
           "ORC is the ONLY one in charge of TODOs. The main AI must route todo requests through orcaddtodo / orccheckofftodo, never the built-in todowrite.",
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
-          "ORC scores the worker 1-100 every 15 minutes of active work; the score is shown on the badge/sidebar and posted to chat as '[ORC]: score — N/100'. The best score per model is kept in a shared sheet (~/.orcScores.md); /showscore posts it to chat, top to bottom.",
+          "ORC scores the worker on an unbounded scale (no 100 cap — exceptional work scores higher) every 15 minutes of active work; the score is shown on the badge/sidebar and posted to chat as '[ORC]: score — N'. The best score per model is kept in a shared sheet (~/.orcScores.md); /showscore posts it to chat, top to bottom.",
         ].join("\n"),
       })
 
@@ -1470,7 +1470,7 @@ export default function setup(ctx: any) {
         const lines = rows.length
           ? rows.map((row, index) => {
               const at = new Date(Number(row?.at) || Date.now()).toISOString()
-              return `${index + 1}. ${row?.score}/100 · ${row?.model} · ${at}`
+              return `${index + 1}. ${row?.score} · ${row?.model} · ${at}`
             })
           : ["none yet — run /orcevalreport to score the worker"]
         await note(sessionID, `score sheet (best per model, top to bottom): ${lines.join(" | ")}`)
@@ -1693,7 +1693,7 @@ export default function setup(ctx: any) {
             const sessionID = currentSession()
             const entry = sessionID ? ((live.bySession[sessionID] ?? emptyEntry()) as LiveEntry) : emptyEntry()
             toast(
-              `ORC ${sessionID && isEnabled(sessionID) ? "ON" : "OFF"} · ${shortName(modelOf(), "no model")} · rev ${entry.reviews} · steer ${entry.interventions} · last ${entry.verdict ?? "none"}${entry.score > 0 ? ` · score ${entry.score}/100` : ""}`,
+              `ORC ${sessionID && isEnabled(sessionID) ? "ON" : "OFF"} · ${shortName(modelOf(), "no model")} · rev ${entry.reviews} · steer ${entry.interventions} · last ${entry.verdict ?? "none"}${entry.score > 0 ? ` · score ${entry.score}` : ""}`,
               "info",
             )
           },
@@ -1877,7 +1877,7 @@ export default function setup(ctx: any) {
           ) : null}
           {on() && topLevel() && entry().score > 0 ? (
             <text>
-              <span style={{ fg: scoreColor(), bold: true }}>{`  ★ score ${entry().score}/100`}</span>
+              <span style={{ fg: scoreColor(), bold: true }}>{`  ★ score ${entry().score}`}</span>
               <span style={{ fg: DIM_RGBA }}>
                 {` · ${age(entry().scoreAt)}${entry().scoreNote ? ` · ${clip(entry().scoreNote, 90)}` : ""}`}
               </span>
@@ -2073,7 +2073,7 @@ export default function setup(ctx: any) {
           {evalForSession().score > 0 ? (
             <text>
               <span style={{ fg: evalColor(), bold: true }}>
-                {` ⚑ eval ${evalForSession().score}/100`}
+                {` ⚑ eval ${evalForSession().score}`}
               </span>
               <span style={{ fg: DIM_RGBA }}>
                 {` · ${ago(evalForSession().scoreAt)}${evalForSession().scoreNote ? ` · ${clip(evalForSession().scoreNote, 70)}` : ""}`}
