@@ -75,6 +75,67 @@ export const OrcTodos = Rpc.define({
         additionalProperties: false,
       },
     },
+    scores: {
+      input: empty,
+      output: {
+        type: "object",
+        properties: {
+          rows: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                model: { type: "string" },
+                score: { type: "number" },
+                at: { type: "number" },
+                sessionID: { type: "string" },
+              },
+              required: ["model", "score", "at", "sessionID"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["rows"],
+        additionalProperties: false,
+      },
+    },
+    recordScore: {
+      input: {
+        type: "object",
+        properties: {
+          model: { type: "string" },
+          score: { type: "number" },
+          sessionID: { type: "string" },
+        },
+        required: ["model", "score", "sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          updated: { type: "boolean" },
+          previous: { type: "number" },
+          score: { type: "number" },
+          at: { type: "number" },
+          rows: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                model: { type: "string" },
+                score: { type: "number" },
+                at: { type: "number" },
+                sessionID: { type: "string" },
+              },
+              required: ["model", "score", "at", "sessionID"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["updated", "score", "at", "rows"],
+        additionalProperties: false,
+      },
+    },
     enabled: {
       input: empty,
       output: {

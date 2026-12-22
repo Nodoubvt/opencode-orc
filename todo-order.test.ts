@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { activeTodoIndex, doneTodos, isDuplicateTodoText, openTodos, scoreCadence, todoWords, visibleTodos } from "./todo-order"
+import { isBetterScore } from "./todo-cadence"
 
 const items = [
   { id: "a", text: "A open", done: false, createdAt: 1 },
@@ -64,6 +65,13 @@ test("different tasks are not treated as duplicates", () => {
   expect(isDuplicateTodoText("Step 1 — orientation and repo check", "Step 2 — read the failing test output")).toBe(false)
   expect(isDuplicateTodoText("Stretch Clerk panel up to top of script frame", "Clerk rich messages: emoji + graphical glyph fonts render in panel")).toBe(false)
   expect(isDuplicateTodoText("", "anything")).toBe(false)
+})
+
+test("shared score sheet: only a strictly higher score replaces the record", () => {
+  expect(isBetterScore(undefined, 1)).toBe(true)
+  expect(isBetterScore(87, 88)).toBe(true)
+  expect(isBetterScore(87, 87)).toBe(false)
+  expect(isBetterScore(87, 42)).toBe(false)
 })
 
 test("score cadence: first active tick evaluates immediately (does not wait 15 min)", () => {

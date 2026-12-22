@@ -1,6 +1,12 @@
 import { Plugin } from "@opencode/plugin"
+import { writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import path from "node:path"
 import { OrcTodos } from "./rpc"
 import { isDuplicateTodoText } from "./todo-order"
+import { isBetterScore } from "./todo-cadence"
+
+type ScoreRow = { model: string; score: number; at: number; sessionID: string }
 
 type OrcTodoItem = {
   id: string
@@ -13,6 +19,8 @@ type OrcTodoItem = {
 type OrcTodoState = { enabled: boolean; bySession: Record<string, OrcTodoItem[]> }
 
 const STATE_KEY = "orc-todo"
+const SCORES_KEY = "orc-scores"
+const SCORES_FILE = path.join(homedir(), ".orcScores.md")
 const MAX_OPEN = 50
 const MAX_TEXT = 200
 const ANNOUNCE_EVERY_MS = 10 * 60 * 1000
@@ -40,6 +48,32 @@ function ago(at?: number): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
+}
+
+function sortedScores(byModel: Record<string, ScoreRow>): ScoreRow[] {
+  return Object.values(byModel ?? {}).sort((a, b) => b.score - a.score || b.at - a.at)
+}
+
+function writeScoreSheet(byModel: Record<string, ScoreRow>): void {
+  try {
+    const rows = sortedScores(byModel)
+    const lines = [
+      "# ORC worker score sheet",
+      "",
+      "Best score recorded per evaluated model across all ORC sessions. A model's score/timestamp",
+      "is replaced only when a strictly higher score is recorded.",
+      "",
+      "| Model | Best score | Timestamp | Session |",
+      "|---|---:|---|---|",
+      ...(rows.length
+        ? rows.map((r) => `| ${r.model} | ${r.score} | ${new Date(r.at).toISOString()} | ${r.sessionID} |`)
+        : ["| (none yet) | — | — | — |"]),
+      "",
+    ]
+    writeFileSync(SCORES_FILE, lines.join("\n"), "utf8")
+  } catch (error) {
+    console.warn("[orchestrator] score sheet file write failed:", error)
+  }
 }
 
 function newId(): string {
@@ -85,6 +119,57 @@ export default Plugin.define({
     try {
       state = parseState(await ctx.storage.get(STATE_KEY), state)
     } catch {}
+
+    // Shared best-score sheet (all sessions/windows read and update the same record).
+    let scoreRows: Record<string, ScoreRow> = {}
+    try {
+      const savedScores: any = await ctx.storage.get(SCORES_KEY)
+      if (savedScores && typeof savedScores === "object" && savedScores.byModel && typeof savedScores.byModel === "object") {
+        for (const [model, raw] of Object.entries(savedScores.byModel)) {
+          const r = raw as any
+          const score = Number(r?.score)
+          const at = Number(r?.at)
+          if (!model || !Number.isFinite(score) || !Number.isFinite(at)) continue
+          scoreRows[model] = {
+            model,
+            score: Math.max(1, Math.min(100, Math.round(score))),
+            at,
+            sessionID: typeof r?.sessionID === "string" ? r.sessionID : "",
+          }
+        }
+      }
+    } catch {}
+    writeScoreSheet(scoreRows)
+
+    const persistScores = async () => {
+      try {
+        await ctx.storage.set(SCORES_KEY, { byModel: scoreRows })
+      } catch {}
+      writeScoreSheet(scoreRows)
+    }
+
+    const recordScore = async (model: string, score: number, sessionID: string) => {
+      const key = String(model ?? "").trim()
+      const value = Number(score)
+      if (!key || !Number.isFinite(value)) return { updated: false, score: 0, at: 0, rows: sortedScores(scoreRows) }
+      // Refresh from durable storage before comparing so two windows don't clobber
+      // each other's higher score.
+      try {
+        const savedScores: any = await ctx.storage.get(SCORES_KEY)
+        if (savedScores?.byModel && typeof savedScores.byModel === "object") {
+          scoreRows = { ...savedScores.byModel, ...scoreRows }
+        }
+      } catch {}
+      const normalized = Math.max(1, Math.min(100, Math.round(value)))
+      const previous = scoreRows[key]?.score
+      const updated = isBetterScore(previous, normalized)
+      const at = Date.now()
+      if (updated) {
+        scoreRows[key] = { model: key, score: normalized, at, sessionID }
+        await persistScores()
+      }
+      return { updated, previous: previous ?? 0, score: scoreRows[key]?.score ?? normalized, at: scoreRows[key]?.at ?? at, rows: sortedScores(scoreRows) }
+    }
 
     let rpcRegistration: any
     const emitChanged = () => {
@@ -371,6 +456,17 @@ export default Plugin.define({
       add: async (input: any) => ({ item: await addTodo(String(input?.sessionID ?? ""), input?.text) }),
       checkOff: async (input: any) => checkOff(String(input?.sessionID ?? ""), { id: input?.id, text: input?.text }),
       remove: async (input: any) => ({ removed: await removeTodo(String(input?.sessionID ?? ""), String(input?.id ?? "")) }),
+      scores: async () => {
+        try {
+          const savedScores: any = await ctx.storage.get(SCORES_KEY)
+          if (savedScores?.byModel && typeof savedScores.byModel === "object") {
+            scoreRows = { ...savedScores.byModel, ...scoreRows }
+          }
+        } catch {}
+        return { rows: sortedScores(scoreRows) }
+      },
+      recordScore: async (input: any) =>
+        recordScore(String(input?.model ?? ""), Number(input?.score), String(input?.sessionID ?? "")),
       enabled: async () => {
         await syncFromStorage()
         return { enabled: state.enabled }

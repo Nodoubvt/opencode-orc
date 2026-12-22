@@ -1,6 +1,11 @@
 // Pure cadence decision for the periodic ORC worker evaluation (score 1-100).
 // Lives in its own module so /orcon's module-cache reload never mixes a fresh
 // impl with a stale cached todo-order.ts.
+/** Only a strictly higher score replaces the shared best-per-model record. */
+export function isBetterScore(previous: number | undefined, next: number): boolean {
+  return !Number.isFinite(previous) || next > (previous as number)
+}
+
 export function scoreCadence(input: {
   last: number | undefined
   now: number

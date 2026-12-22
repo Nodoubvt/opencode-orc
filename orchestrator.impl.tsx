@@ -612,6 +612,17 @@ export default function setup(ctx: any) {
       } catch {}
       return ""
     }
+    // Shared best-per-model sheet: only a strictly higher score replaces a record.
+    const recordScoreToSheet = (sessionID: string, model: string, score: number) => {
+      if (!orcTodos || !model || !Number.isFinite(score)) return
+      void (async () => {
+        try {
+          await orcTodos.recordScore({ model, score, sessionID })
+        } catch (error) {
+          if (alive) console.warn("[orchestrator] score sheet update failed:", error)
+        }
+      })()
+    }
     const clearEvaluation = (sessionID: string) => {
       patch(sessionID, (entry) => {
         entry.score = 0
@@ -946,6 +957,7 @@ export default function setup(ctx: any) {
           entry.scoreAt = Date.now()
           entry.scoreNote = clip(summary, 160)
         })
+        if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, score)
       } catch (error) {
         if (alive) console.warn("[orchestrator] worker evaluation failed:", error)
       } finally {
@@ -1371,6 +1383,7 @@ export default function setup(ctx: any) {
             entry.scoreNote = clip(whyLine || report.split("\n").find((line) => line.trim() && !/^SCORE:/i.test(line)) || "", 160)
           })
           scoreLastAt.set(sessionID, Date.now())
+          if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, score)
         }
         patch(sessionID, (entry) => {
           entry.state = "watching"
@@ -1425,6 +1438,7 @@ export default function setup(ctx: any) {
           "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcevalreport — detailed worker evaluation (score 1-100, why, praise, discourse) posted to chat and opened in the private ORC pane",
+          "/showscore — modal with the shared best-score-per-model sheet, top to bottom",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
           "/orcstatus — summary of the current state",
@@ -1436,9 +1450,33 @@ export default function setup(ctx: any) {
           "ORC is the ONLY one in charge of TODOs. The main AI must route todo requests through orcaddtodo / orccheckofftodo, never the built-in todowrite.",
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
-          "ORC scores the worker 1-100 every 15 minutes of active work; the score is shown as a '★ score N/100' line on the ORC badge bar.",
+          "ORC scores the worker 1-100 every 15 minutes of active work; the score is shown as a '★ score N/100' line on the ORC badge bar. The best score per model is kept in a shared sheet (~/.orcScores.md); /showscore lists it top to bottom.",
         ].join("\n"),
       })
+
+    // Shared best-per-model score sheet: top-to-bottom modal on /showscore.
+    const showScoreSheet = async () => {
+      if (!orcTodos) {
+        toast("ORC score sheet is not available", "warning")
+        return
+      }
+      try {
+        const result: any = await orcTodos.scores({})
+        const rows: any[] = Array.isArray(result?.rows) ? result.rows : []
+        const lines = rows.length
+          ? rows.map((row, index) => {
+              const at = new Date(Number(row?.at) || Date.now()).toLocaleString()
+              return `${String(index + 1).padStart(2, " ")}. ${row?.score}/100  ${row?.model}\n      ${at}`
+            })
+          : ["(no evaluations recorded yet — run /orcevalreport)"]
+        await ctx.ui.dialog.alert({
+          title: "ORC score sheet — best per model",
+          message: ["Best score recorded per model across all ORC sessions (top = best).", "", ...lines].join("\n"),
+        })
+      } catch (error) {
+        toast(`Score sheet failed: ${String(error)}`, "error")
+      }
+    }
 
     ctx.keymap.layer(() => ({
       mode: "global",
@@ -1534,6 +1572,16 @@ export default function setup(ctx: any) {
             }
             toast("Orchestrator is evaluating the worker…", "info")
             void evalReport(sessionID)
+          },
+        },
+        {
+          id: "orchestrator.showscore",
+          title: "Orchestrator: show shared worker score sheet (/showscore)",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "showscore", aliases: ["orcscores"] },
+          run: () => {
+            void showScoreSheet()
           },
         },
         {
