@@ -1441,7 +1441,7 @@ export default function setup(ctx: any) {
           "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcevalreport — detailed worker evaluation (score 1-100, why, praise, discourse) posted to chat and opened in the private ORC pane",
-          "/showscore — post the shared best-score-per-model sheet to chat, top to bottom",
+          "/showscore — post the shared best-score-per-model sheet to chat and open it in a modal, top to bottom",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
           "/orcstatus — summary of the current state",
@@ -1458,8 +1458,7 @@ export default function setup(ctx: any) {
       })
 
     // Shared best-per-model score sheet: /showscore posts it to chat as an ORC
-    // notice (no modal). The full payload is for the model; the notice line is
-    // what the user sees in the transcript.
+    // notice AND opens a modal with the same top-to-bottom list.
     const showScoreSheet = async (sessionID: string) => {
       if (!orcTodos) {
         toast("ORC score sheet is not available", "warning")
@@ -1475,7 +1474,10 @@ export default function setup(ctx: any) {
             })
           : ["none yet — run /orcevalreport to score the worker"]
         await note(sessionID, `score sheet (best per model, top to bottom): ${lines.join(" | ")}`)
-        toast(`Score sheet posted to chat · ${rows.length} model(s)`, "success")
+        await ctx.ui.dialog.alert({
+          title: "ORC score sheet — best per model",
+          message: ["Top = best. Also posted to chat.", "", ...lines].join("\n"),
+        })
       } catch (error) {
         toast(`Score sheet failed: ${String(error)}`, "error")
       }

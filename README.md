@@ -27,7 +27,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orccheck` - review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
 - `/orcevalreport` — detailed worker evaluation: SCORE n/100 plus WHY (evidence), PRAISE and DISCOURSE (constructive critique); posted to the chat as an ORC notice **and** opened in the private replyable ORC pane (replies there stay private)
-- `/showscore` (alias `/orcscores`) — posts the shared best-score-per-model sheet to the chat as an ORC notice, top to bottom (no modal)
+- `/showscore` (alias `/orcscores`) — posts the shared best-score-per-model sheet to chat **and** opens a modal with the same top-to-bottom list
 - `/orcmsg <msg>` (alias `/om`) — send a message directly to the supervisor; its reply opens in a replyable popup so you can keep talking from the same modal (Esc or empty submit closes). Never injected into the Worker's transcript
 - `/orcchat` — open a private back-and-forth chat modal with the supervisor; each reply shows above the input, history is kept for the chat session, and nothing enters the transcript
 - `/orcstatus` — quick summary of the current state
