@@ -4,15 +4,20 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { OrcTodos } from "./rpc"
 import { isDuplicateTodoText } from "./todo-order"
-import { accumulateLoggedTime, formatLoggedTime, isBetterScore } from "./todo-cadence"
+import { accumulateLoggedTime, formatLoggedTime, isBetterScore, nextRunningAverage } from "./todo-cadence"
 
 type ScoreRow = {
   model: string
-  score: number
-  at: number
+  score: number // running average of all evaluations
+  best: number // best single evaluation, kept for reference only
+  samples: number
+  at: number // timestamp of the most recent evaluation
   sessionID: string
   loggedMs: number
   seen: Record<string, number>
+  ratings: Record<string, number>
+  summary: string
+  reportAt: number
 }
 
 type OrcTodoItem = {
@@ -85,15 +90,16 @@ function writeScoreSheet(byModel: Record<string, ScoreRow>): void {
     const lines = [
       "# ORC worker score sheet",
       "",
-      "Best score recorded per evaluated model across all ORC sessions. A model's score/timestamp",
-      "is replaced only when a strictly higher score is recorded. Time logged carries over across",
-      "all sessions in which that model was the worker.",
+      "Running average score per evaluated model across all ORC sessions, highest average first.",
+      "Later weaker evaluations pull the average down, so one exceptional night cannot hold the top",
+      "spot forever. 'Best' is the single highest evaluation, kept for reference. Time logged carries",
+      "over across all sessions in which that model was the worker.",
       "",
-      "| Model | Best score | Time logged | Timestamp | Session |",
-      "|---|---:|---|---|---|",
+      "| Model | Avg score | Best | Reports | Time logged | Last report | Session |",
+      "|---|---:|---:|---:|---|---|---|",
       ...(rows.length
-        ? rows.map((r) => `| ${r.model} | ${r.score} | ${formatLoggedTime(r.loggedMs)} | ${new Date(r.at).toISOString()} | ${r.sessionID} |`)
-        : ["| (none yet) | — | — | — | — |"]),
+        ? rows.map((r) => `| ${r.model} | ${r.score} | ${r.best} | ${r.samples} | ${formatLoggedTime(r.loggedMs)} | ${new Date(r.at).toISOString()} | ${r.sessionID} |`)
+        : ["| (none yet) | — | — | — | — | — | — |"]),
       "",
     ]
     writeFileSync(SCORES_FILE, lines.join("\n"), "utf8")
@@ -164,13 +170,29 @@ export default Plugin.define({
             }
           }
           const loggedMs = Number(r?.loggedMs)
+          const best = Number(r?.best)
+          const samples = Number(r?.samples)
+          const reportAt = Number(r?.reportAt)
+          const ratings: Record<string, number> = {}
+          if (r?.ratings && typeof r.ratings === "object") {
+            for (const [key, value] of Object.entries(r.ratings)) {
+              const n = Number(value)
+              if (key && Number.isFinite(n)) ratings[key] = n
+            }
+          }
+          const average = Math.max(1, Math.round(score * 10) / 10)
           scoreRows[model] = {
             model,
-            score: Math.max(1, Math.round(score)),
+            score: average,
+            best: Number.isFinite(best) && best > 0 ? Math.round(best * 10) / 10 : average,
+            samples: Number.isFinite(samples) && samples > 0 ? Math.floor(samples) : 1,
             at,
             sessionID: typeof r?.sessionID === "string" ? r.sessionID : "",
             loggedMs: Number.isFinite(loggedMs) && loggedMs > 0 ? loggedMs : 0,
             seen,
+            ratings,
+            summary: typeof r?.summary === "string" ? r.summary : "",
+            reportAt: Number.isFinite(reportAt) && reportAt > 0 ? reportAt : at,
           }
         }
       }
@@ -184,30 +206,56 @@ export default Plugin.define({
       writeScoreSheet(scoreRows)
     }
 
-    const recordScore = async (model: string, score: number, sessionID: string, loggedMs: number) => {
+    const recordScore = async (
+      model: string,
+      score: number,
+      sessionID: string,
+      loggedMs: number,
+      inRatings?: any,
+      inSummary?: string,
+    ) => {
       const key = String(model ?? "").trim()
       const value = Number(score)
       if (!key || !Number.isFinite(value)) return { updated: false, score: 0, at: 0, rows: sortedScores(scoreRows) }
-      // Refresh from durable storage before comparing so two windows don't clobber
-      // each other's higher score or accumulated time.
+      // Refresh from durable storage so two windows don't clobber each other's
+      // average, best, accumulated time or latest report card.
       try {
         const savedScores: any = await ctx.storage.get(SCORES_KEY)
         if (savedScores?.byModel) scoreRows = mergeScoreRows(savedScores.byModel, scoreRows)
       } catch {}
       const normalized = Math.max(1, Math.round(value * 10) / 10)
-      const base: ScoreRow = scoreRows[key] ?? { model: key, score: 0, at: 0, sessionID, loggedMs: 0, seen: {} }
-      const accumulated = accumulateLoggedTime(base, sessionID, Number(loggedMs))
-      const previous = base.score
-      const updated = isBetterScore(previous, normalized)
-      const at = Date.now()
-      if (updated || accumulated.addedMs > 0) {
-        scoreRows[key] = updated
-          ? { ...accumulated.row, score: normalized, at, sessionID }
-          : accumulated.row
-        await persistScores()
+      const base: ScoreRow = scoreRows[key] ?? {
+        model: key, score: 0, best: 0, samples: 0, at: 0, sessionID,
+        loggedMs: 0, seen: {}, ratings: {}, summary: "", reportAt: 0,
       }
-      const row = scoreRows[key] ?? accumulated.row
-      return { updated, previous: previous ?? 0, score: row.score, at: row.at, rows: sortedScores(scoreRows) }
+      const previous = base.score
+      const updated = isBetterScore(base.best, normalized)
+      const average = nextRunningAverage(previous, base.samples, normalized)
+      const accumulated = accumulateLoggedTime(base, sessionID, Number(loggedMs))
+      const at = Date.now()
+      const ratings: Record<string, number> = {}
+      if (inRatings && typeof inRatings === "object") {
+        for (const [category, rating] of Object.entries(inRatings)) {
+          const n = Number(rating)
+          if (category && Number.isFinite(n)) ratings[category] = n
+        }
+      }
+      const hasRatings = Object.keys(ratings).length > 0
+      const summary = typeof inSummary === "string" ? inSummary.trim().slice(0, 400) : ""
+      scoreRows[key] = {
+        ...accumulated.row,
+        score: average.average,
+        best: updated ? normalized : Math.max(1, base.best || normalized),
+        samples: average.count,
+        at, // timestamp of the latest evaluation (the average changes every time)
+        sessionID,
+        ratings: hasRatings ? ratings : (base.ratings ?? {}),
+        summary: summary || (base.summary ?? ""),
+        reportAt: hasRatings ? at : (base.reportAt || at),
+      }
+      await persistScores()
+      const row = scoreRows[key]
+      return { updated, previous, score: row.score, at: row.at, rows: sortedScores(scoreRows) }
     }
 
     let rpcRegistration: any
@@ -508,6 +556,8 @@ export default Plugin.define({
           Number(input?.score),
           String(input?.sessionID ?? ""),
           Number(input?.loggedMs),
+          input?.ratings,
+          typeof input?.summary === "string" ? input.summary : undefined,
         ),
       resetScores: async () => {
         scoreRows = {}

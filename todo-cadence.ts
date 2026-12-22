@@ -6,6 +6,22 @@ export function isBetterScore(previous: number | undefined, next: number): boole
   return !Number.isFinite(previous) || next > (previous as number)
 }
 
+/**
+ * Running average of a model's evaluations. The sheet ranks on this value, so a
+ * single exceptional night cannot keep a model on top forever — later lower
+ * scores pull it back down.
+ */
+export function nextRunningAverage(
+  average: number | undefined,
+  count: number | undefined,
+  score: number,
+): { average: number; count: number } {
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  const previous = Number.isFinite(average) ? Number(average) : 0
+  const nextCount = n + 1
+  return { average: Math.round(((previous * n + score) / nextCount) * 10) / 10, count: nextCount }
+}
+
 export type LoggedTimeRow = {
   loggedMs?: number
   seen?: Record<string, number>
@@ -29,6 +45,31 @@ export function accumulateLoggedTime<T extends LoggedTimeRow>(
     if (addedMs > 0) seen[sessionID] = duration
   }
   return { row: { ...row, loggedMs: (row.loggedMs ?? 0) + addedMs, seen }, addedMs }
+}
+
+/**
+ * Composite score from category ratings. Ratings are clamped to a minimum of 1
+ * (the scale's floor); the max is deliberately uncapped so exceptional work can
+ * push the score without limit. Returns one decimal for fine-grained scores.
+ */
+export function weightedScore(
+  ratings: Record<string, unknown> | undefined,
+  categories: ReadonlyArray<readonly [string, number]>,
+  totalWeight: number,
+  min = 1,
+  max = 20,
+): number | null {
+  let weighted = 0
+  let count = 0
+  for (const [key, weight] of categories) {
+    const raw = Number(ratings?.[key])
+    if (!Number.isFinite(raw)) continue
+    weighted += Math.max(min, raw) * weight
+    count++
+  }
+  if (!count) return null
+  // A full 20/20 card = 100; above 20 in any category pushes the score past 100.
+  return Math.round((weighted / (totalWeight * max)) * 1000) / 10
 }
 
 export function formatLoggedTime(ms: number): string {

@@ -31,10 +31,9 @@ Read this file at the start of every ORC session in this project.
 - Before finishing any task, re-check `.orchistory` for `IMPORTANT:` entries that apply and confirm you honored them.
 - If a note is no longer relevant, don't delete it — append a dated `Resolved:` / `Superseded:` entry.
 
-## 4. Periodic check-ins
-- During any task that takes longer than ~3 minutes, post a brief status update at least once every 3 minutes — don't go silent while working.
-- Keep it to one or two lines: what you're doing right now and progress so far (e.g. "Still working — finished X, moving on to Y").
-- Don't pad short tasks with updates; this applies only to long-running work.
+## 4. No periodic check-ins
+- Do NOT post `[ORC]: check-in` notes or nudge a stopped worker. A session that stops stays stopped until the user resumes it.
+- Only real problems seen while the worker is actively working produce a correction.
 
 ## 5. TODO discipline — no untracked work
 - ORC must make sure the worker AI keeps an **accurate TODO list** showing (the plugin list) at all times: when a task is finished, mark it off; when the user asks for a new task, add it to the TODO.
@@ -51,3 +50,9 @@ Read this file at the start of every ORC session in this project.
 ## 6. Scope
 - Keep both files in the project root only. Do not add pointers to `AGENTS.md`, `CLAUDE.md`, or any main-AI config — this memory system is ORC-only.
 - When a new project starts, copy both `.orcAgents.md` and `.orchistory` into that project's root directory.
+
+## 7. Shared score sheet and evaluation rubric
+- ORC evaluates the worker every 15 minutes of active work on a **35-category weighted rubric** (`SCORE_CATEGORIES` in `orchestrator.impl.tsx`). Each category is rated **1–20** (20 = outstanding; above 20 is allowed with no upper cap only for truly exceptional work). The composite is `round(100 × Σ(rating × weight) / 245 / 20, 1 decimal)` and is **recomputed from the category ratings** — never report a score that does not match its breakdown.
+- The shared sheet (`~/.orcScores.md`) stores a **running average** of all evaluations per evaluated model (`providerID/modelID`), so one exceptional night cannot hold the top spot forever; later weaker scores pull the average down. `/showscore` lists highest average first, with each model's **carried-over total time logged** across every session that used it. A single peak is kept only for reference.
+- Scores and time logged belong to the **evaluated model**: when the worker switches models, reset that session's evaluation to None and re-score from scratch; never inherit the old model's score.
+- `/orcevalreport` posts a full report with a `BREAKDOWN:` line of every category rating. `/orcshowcata` lists all categories plus that model's most recent report card. `/scorereset` is **USER-ONLY** — ORC and the worker AI must never call it or modify the shared score store.

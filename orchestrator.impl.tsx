@@ -40,8 +40,8 @@ function scoreCadence(input: {
 }
 
 // Fine-grained weighted rubric: many independent categories produce distinctive,
-// unbounded scores. A rating of 10 is "excellent"; above 10 is exceptional and
-// has no upper cap, so the composite score can climb past 100.
+// unbounded scores. Standard ratings run 1-20 (20 = outstanding); above 20 is
+// exceptional with no upper cap, so the composite score can climb past 100.
 const SCORE_CATEGORIES: Array<[string, number, string]> = [
   ["task_completion", 12, "did the requested work end to end"],
   ["correctness", 12, "outputs are factually and technically right"],
@@ -80,19 +80,37 @@ const SCORE_CATEGORIES: Array<[string, number, string]> = [
   ["follow_through", 7, "finished the task instead of stopping early"],
 ]
 const SCORE_TOTAL_WEIGHT = SCORE_CATEGORIES.reduce((sum, [, weight]) => sum + weight, 0)
+const SCORE_MIN_RATING = 1
+const SCORE_MAX_RATING = 20
 const SCORE_CATEGORY_PROMPT = SCORE_CATEGORIES.map(([key, weight, desc]) => `${key} (weight ${weight}): ${desc}`).join("\n")
 
-function scoreFromCategories(ratings: any): number | null {
+function weightedScore(
+  ratings: any,
+  categories: ReadonlyArray<readonly [string, number]>,
+  totalWeight: number,
+  min = 1,
+  max = 20,
+): number | null {
   let weighted = 0
   let count = 0
-  for (const [key, weight] of SCORE_CATEGORIES) {
+  for (const [key, weight] of categories) {
     const raw = Number(ratings?.[key])
     if (!Number.isFinite(raw)) continue
-    weighted += Math.max(0, raw) * weight
+    weighted += Math.max(min, raw) * weight
     count++
   }
   if (!count) return null
-  return Math.round((weighted / SCORE_TOTAL_WEIGHT) * 1000) / 10
+  return Math.round((weighted / (totalWeight * max)) * 1000) / 10
+}
+
+function scoreFromCategories(ratings: any): number | null {
+  return weightedScore(
+    ratings,
+    SCORE_CATEGORIES.map(([key, weight]) => [key, weight] as [string, number]),
+    SCORE_TOTAL_WEIGHT,
+    SCORE_MIN_RATING,
+    SCORE_MAX_RATING,
+  )
 }
 
 function formatLoggedTime(ms: number): string {
@@ -326,6 +344,10 @@ const ORC_STARTUP_RULES = [
   "SCOPE: Keep both files (.orcAgents.md and .orchistory) in the project root only. Do not add pointers to AGENTS.md, CLAUDE.md, or any main-AI config — this memory system is ORC-only. When a new project starts, copy both .orcAgents.md and .orchistory into that project's root directory.",
   "",
   "PROJECT AGENT RULES — FEATURE LOG (mandatory): Add every feature put into the engine to features.md in this directory — no matter how small. Update features.md in the same change that adds or materially changes the feature; do not defer it. Each entry should be a short, concrete description (include the flag, script syntax, shader, or file path when useful). This applies to gameplay/script features, rendering, physics, input, tooling, probes, and engine infrastructure alike. Enforce this on the worker AI.",
+  "",
+  "SHARED SCORE SHEET — HOW SCORING WORKS: Every evaluation scores the worker on a 35-category weighted rubric (`SCORE_CATEGORIES` in orchestrator.impl.tsx). Each category is rated 1-20 (20 = outstanding; a rating above 20 is allowed without a cap only for exceptional work). The composite is round(100 × Σ(rating × weight) / 245 / 20, 1 decimal), and the score is RECOMPUTED from the category ratings — never report a score that does not match its breakdown. /orcevalreport emits a BREAKDOWN line with every category rating.",
+  "RUNNING AVERAGE: The shared sheet (~/.orcScores.md) stores a RUNNING AVERAGE of all evaluations per evaluated model (providerID/modelID), not the best-ever score. Later weaker evaluations pull the average down, so one exceptional night cannot hold the top spot forever. /showscore lists models highest average first with each model's carried-over time logged; a single peak is kept only for reference. Time logged is the TOTAL time that model was used across all sessions, never per-session only. Scores and time belong to the evaluated model — never carry them over when the worker switches models (reset to None first).",
+  "SCORE COMMANDS: /showscore (shared sheet in chat + modal), /orcshowcata (all 35 categories plus the current model's most recent report card), /scorereset (USER-ONLY — clears the shared sheet). ORC and the worker AI must never call /scorereset or otherwise modify the shared score store; only the user can do that.",
 ].join("\n")
 
 const REPORT_RULES = [
@@ -354,7 +376,7 @@ const SCORE_TICK_MS = 15_000
 const SCORE_EVERY_MS = 15 * 60 * 1000
 const SCORE_RULES = [
   "You are the Orchestrator evaluating the worker AI's performance in this OpenCode session. Judge only from the transcript and CURRENT ORC TODO LIST below; never invent work.",
-  "Rate EVERY category below from 0 to 10 (10 = excellent). A rating ABOVE 10 has no upper cap and is reserved for truly exceptional performance in that category — that is how scores climb past 100.",
+  "Rate EVERY category below on a 1 to 20 scale (1 = poor, 10 = adequate, 20 = outstanding). A rating ABOVE 20 has no upper cap and is reserved for truly exceptional performance in that category — that is how scores climb past 100.",
   "Categories and weights:",
   SCORE_CATEGORY_PROMPT,
   `SCORE = round(100 × sum(rating × weight) / ${SCORE_TOTAL_WEIGHT}, 1 decimal). Judge each category independently on the evidence; never default to a round number — the point is a fine-grained, unique score.`,
@@ -364,7 +386,7 @@ const SCORE_RULES = [
 
 const EVAL_REPORT_RULES = [
   "You are the Orchestrator writing a detailed performance evaluation of the worker AI for the user. Base it only on the transcript and CURRENT ORC TODO LIST below; never invent work.",
-  "Rate EVERY category below from 0 to 10; above 10 only for exceptional work (no upper cap).",
+  "Rate EVERY category below from 1 to 20 (1 = poor, 10 = adequate, 20 = outstanding); above 20 only for exceptional work (no upper cap).",
   "Categories and weights:",
   SCORE_CATEGORY_PROMPT,
   `SCORE = round(100 × sum(rating × weight) / ${SCORE_TOTAL_WEIGHT}, 1 decimal); no upper cap.`,
@@ -692,8 +714,16 @@ export default function setup(ctx: any) {
       } catch {}
       return ""
     }
-    // Shared best-per-model sheet: only a strictly higher score replaces a record.
-    const recordScoreToSheet = (sessionID: string, model: string, score: number) => {
+    // Shared sheet: every evaluation updates a running average for the evaluated
+    // model (so a single great night cannot hold the top spot) and its latest
+    // report card. Logged time carries over across all sessions for that model.
+    const recordScoreToSheet = (
+      sessionID: string,
+      model: string,
+      score: number,
+      ratings?: Record<string, number>,
+      summary?: string,
+    ) => {
       if (!orcTodos || !model || !Number.isFinite(score)) return
       // Current session elapsed time; the server carries the total across all
       // sessions that used this model and adds only the new increment.
@@ -706,7 +736,7 @@ export default function setup(ctx: any) {
       } catch {}
       void (async () => {
         try {
-          await orcTodos.recordScore({ model, score, sessionID, loggedMs })
+          await orcTodos.recordScore({ model, score, sessionID, loggedMs, ratings, summary })
         } catch (error) {
           if (alive) console.warn("[orchestrator] score sheet update failed:", error)
         }
@@ -1043,12 +1073,19 @@ export default function setup(ctx: any) {
             : typeof parsed?.note === "string"
               ? parsed.note.trim()
               : String(raw).match(/(?:summary|reason)\s*:\s*([^\n]+)/i)?.[1]?.trim() ?? ""
+        const ratings: Record<string, number> = {}
+        if (parsed?.categories && typeof parsed.categories === "object") {
+          for (const [category, rating] of Object.entries(parsed.categories)) {
+            const n = Number(rating)
+            if (category && Number.isFinite(n)) ratings[category] = n
+          }
+        }
         patch(sessionID, (entry) => {
           entry.score = score
           entry.scoreAt = Date.now()
           entry.scoreNote = clip(summary, 160)
         })
-        if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, score)
+        if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, score, ratings, summary)
         // Chat output for the periodic evaluation (the on-demand evalReport
         // already posts its full report with the score line).
         await note(sessionID, `score — ${score} · ${clip(summary || "evaluation complete", 160)}`)
@@ -1486,7 +1523,7 @@ export default function setup(ctx: any) {
             entry.scoreNote = clip(whyLine || report.split("\n").find((line) => line.trim() && !/^SCORE:/i.test(line)) || "", 160)
           })
           scoreLastAt.set(sessionID, Date.now())
-          if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, normalized)
+          if (modelAtStart) recordScoreToSheet(sessionID, modelAtStart, normalized, ratings, whyLine || "eval report")
         }
         patch(sessionID, (entry) => {
           entry.state = "watching"
@@ -1541,7 +1578,8 @@ export default function setup(ctx: any) {
           "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcevalreport — detailed worker evaluation (unbounded score, why, praise, discourse) posted to chat and opened in the private ORC pane",
-          "/showscore — post the shared best-score-per-model sheet to chat and open it in a modal, top to bottom",
+          "/showscore — post the shared running-average-per-model sheet to chat and open it in a modal, highest average first",
+          "/orcshowcata — list all 35 rubric categories and the current model's most recent report card (chat + modal)",
           "/scorereset — clear the shared score sheet (user-only slash command; not available to the worker)",
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
@@ -1554,7 +1592,7 @@ export default function setup(ctx: any) {
           "ORC is the ONLY one in charge of TODOs. The main AI must route todo requests through orcaddtodo / orccheckofftodo, never the built-in todowrite.",
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
-          `ORC scores the worker every 15 minutes of active work on a ${SCORE_CATEGORIES.length}-category weighted rubric (ratings 0-10, above 10 for exceptional work, no upper cap) so scores are fine-grained and unique. The score is shown on the badge/sidebar and posted to chat as '[ORC]: score — N'. The best score and total time logged per model live in a shared sheet (~/.orcScores.md); /showscore lists them top to bottom as 'N. [score] Model ( time logged: Xhr Ymin )'.`,
+          `ORC scores the worker every 15 minutes of active work on a ${SCORE_CATEGORIES.length}-category weighted rubric (each rated 1-20; above 20 only for exceptional work) so scores are fine-grained and unique. The latest evaluation is shown on the badge/sidebar and posted to chat as '[ORC]: score — N'. The shared sheet (~/.orcScores.md) ranks models by their RUNNING AVERAGE across all evaluations, so a single good night cannot hold the top spot; it also keeps the single peak, total time logged per model, and the latest report card. /showscore lists 'N. [average] Model ( time logged: Xhr Ymin )' highest average first; /orcshowcata lists the rubric plus that model's latest category ratings; /scorereset (user only) clears it all.`,
         ].join("\n"),
       })
 
@@ -1593,11 +1631,51 @@ export default function setup(ctx: any) {
           : ["none yet — run /orcevalreport to score the worker"]
         await note(sessionID, `score sheet (top to bottom): ${lines.join(" | ")}`)
         await ctx.ui.dialog.alert({
-          title: "ORC score sheet — best per model",
-          message: ["Top = best. Also posted to chat.", "", ...lines].join("\n"),
+          title: "ORC score sheet — running average per model",
+          message: ["Top = highest average across all evaluations. Also posted to chat.", "", ...lines].join("\n"),
         })
       } catch (error) {
         toast(`Score sheet failed: ${String(error)}`, "error")
+      }
+    }
+
+    // /orcshowcata: the full rubric plus the evaluated model's most recent
+    // report card (latest category ratings) from the shared sheet.
+    const showCategories = async (sessionID: string) => {
+      if (!orcTodos) {
+        toast("ORC score sheet is not available", "warning")
+        return
+      }
+      try {
+        const result: any = await orcTodos.scores({})
+        const rows: any[] = Array.isArray(result?.rows) ? result.rows : []
+        const ref = workerModelRef(sessionID)
+        const row = rows.find((r) => String(r?.model ?? "") === ref) ?? rows[0]
+        const categoryLines = SCORE_CATEGORIES.map(
+          ([key, weight, desc], index) => `${index + 1}. ${key} (weight ${weight}) — ${desc}`,
+        )
+        const ratings = row?.ratings && typeof row.ratings === "object" ? row.ratings : {}
+        const cardLines = SCORE_CATEGORIES.map(([key]) => {
+          const rating = Number(ratings[key])
+          return `${key} ${Number.isFinite(rating) ? `${rating}/20` : "—"}`
+        })
+        const cardHeader = row
+          ? `${modelTitle(String(row.model))} — average ${row.score} over ${row.samples} report(s), peak ${row.best}, last report ${new Date(Number(row.at) || Date.now()).toISOString()}`
+          : "no report card yet — run /orcevalreport"
+        const message = [
+          `Rubric — ${SCORE_CATEGORIES.length} categories, each rated 1-20 (above 20 only for exceptional work):`,
+          "",
+          ...categoryLines,
+          "",
+          "Recent report card:",
+          cardHeader,
+          ...(row ? cardLines : []),
+          ...(row?.summary ? ["", `Summary: ${row.summary}`] : []),
+        ].join("\n")
+        await note(sessionID, `orcshowcata — ${message}`)
+        await ctx.ui.dialog.alert({ title: "ORC categories & report card", message })
+      } catch (error) {
+        toast(`Category list failed: ${String(error)}`, "error")
       }
     }
 
@@ -1710,6 +1788,21 @@ export default function setup(ctx: any) {
               return
             }
             void showScoreSheet(sessionID)
+          },
+        },
+        {
+          id: "orchestrator.showcata",
+          title: "Orchestrator: list rubric categories and the model's recent report card (/orcshowcata)",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcshowcata" },
+          run: () => {
+            const sessionID = currentSession()
+            if (!sessionID) {
+              toast("Open a session first", "warning")
+              return
+            }
+            void showCategories(sessionID)
           },
         },
         {

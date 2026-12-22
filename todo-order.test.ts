@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { activeTodoIndex, doneTodos, isDuplicateTodoText, openTodos, scoreCadence, todoWords, visibleTodos } from "./todo-order"
-import { accumulateLoggedTime, formatLoggedTime, isBetterScore } from "./todo-cadence"
+import { accumulateLoggedTime, formatLoggedTime, isBetterScore, nextRunningAverage, weightedScore } from "./todo-cadence"
 
 const items = [
   { id: "a", text: "A open", done: false, createdAt: 1 },
@@ -98,6 +98,25 @@ test("logged time formats as hours/minutes", () => {
   expect(formatLoggedTime(3 * 60 * 60_000 + 43 * 60_000)).toBe("3hr 43min")
   expect(formatLoggedTime(5 * 60_000)).toBe("5min")
   expect(formatLoggedTime(0)).toBe("0min")
+})
+
+test("shared score is a running average and can drop after a weaker report", () => {
+  const first = nextRunningAverage(undefined, 0, 100)
+  expect(first).toEqual({ average: 100, count: 1 })
+  const second = nextRunningAverage(first.average, first.count, 60)
+  expect(second).toEqual({ average: 80, count: 2 })
+  const third = nextRunningAverage(second.average, second.count, 40)
+  expect(third).toEqual({ average: 66.7, count: 3 })
+})
+
+test("rubric: a full 20/20 card scores 100, ratings above 20 exceed it, floor is 1", () => {
+  const cats: Array<readonly [string, number]> = [["a", 1], ["b", 3]]
+  expect(weightedScore({ a: 20, b: 20 }, cats, 4)).toBe(100)
+  expect(weightedScore({ a: 10, b: 10 }, cats, 4)).toBe(50)
+  expect(weightedScore({ a: 30, b: 20 }, cats, 4)).toBe(112.5)
+  expect(weightedScore({ a: 0, b: 20 }, cats, 4)).toBe(76.3)
+  expect(weightedScore({ a: 0, b: 0 }, cats, 4)).toBe(5)
+  expect(weightedScore({}, cats, 4)).toBe(null)
 })
 
 test("score cadence: first active tick evaluates immediately (does not wait 15 min)", () => {
