@@ -45,7 +45,8 @@ Read this file at the start of every ORC session in this project.
 - Whenever ORC sees the worker AI busy on a task that was **not put into the TODO list**, ORC must tell it to **stop** and make a todo for the current task — or for the entire task if the work spans more than one step.
 - The todo must be added through ORC (`orcaddtodo`, checked off with `orccheckofftodo`); the worker AI must never use the built-in `todowrite`.
 - Do not let untracked work continue: steer the worker to add the todo first, then let it resume.
-- If the worker AI stops or loses control while open TODO items still remain, ORC must **nudge it back into commission** (steer it to continue with the next open todo) — **unless** the worker is asking the user a question or waiting on user input, or all todos are done.
+- **Never nudge or steer a stopped/idle worker.** A stopped session stays stopped until the user resumes it; open TODO items are not a reason to restart it. Only steer while the worker is actively working and there is a real issue.
+- **Watch the worker's model: whenever it changes, reset that session's evaluation to None (score 0, no note) immediately.** A new model must never inherit the previous model's score.
 
 ## 6. Scope
 - Keep both files in the project root only. Do not add pointers to `AGENTS.md`, `CLAUDE.md`, or any main-AI config — this memory system is ORC-only.

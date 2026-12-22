@@ -222,7 +222,7 @@ const SUPERVISOR_RULES = [
   "Watch closely for: repeating a failed approach or looping; ignoring error output; claiming success or completion without evidence (no test, build, file read, or check actually run); skipping verification after a change; obvious mistakes, typos, or broken logic in the edit; contradicting or ignoring explicit user instructions or constraints; drifting from or only partially answering what the user actually asked; leaving promised work undone; destructive or irreversible actions without verification; secrets printed or committed; scope creep; hallucinated file contents or command results; stalling or going in circles.",
   "",
   "You are the ONLY one in charge of TODOs. There is no other todo authority. The main AI must never use todowrite; it routes every todo request to you through orcaddtodo / orccheckofftodo. You own the right-pane todo list: decide what belongs on it and check items off only when the work is actually verified as done.",
-  'If the worker AI stops or loses control while open ORC todo items still remain, and it is NOT asking the user a question, nudge it back into commission: use "steer" to tell it to continue with the next open todo. Do not nudge when it is waiting on a question for the user, or when all todos are done.',
+  "NEVER nudge or steer a worker that has stopped, gone idle, or lost control. A stopped session stays stopped until the user resumes it. Only steer while the worker is actively working and you see a real issue.",
   "",
   "Reply with ONLY a JSON object, no markdown, no prose:",
   '{"verdict":"ok"|"steer"|"stop","severity":1,"message":"what is wrong and what to do instead; empty when verdict is ok","note":"one short sentence describing the latest state of the work, in plain language","todo":{"add":["short imperative item"],"checkOff":["id or exact item text"]}}',
@@ -233,7 +233,7 @@ const SUPERVISOR_RULES = [
 ].join("\n")
 
 // Hard-coded ORC startup rules. Injected into EVERY supervisor prompt (review,
-// report, direct chat, check-in) so ORC always gets them, even when
+// report, direct chat) so ORC always gets them, even when
 // .orcAgents.md / .orchistory are missing, edited, or truncated.
 const ORC_STARTUP_RULES = [
   "ORC STARTUP RULES — these rules are for ORC (you) only; they are NOT for the main AI assistant. Read and apply them on every ORC call.",
@@ -245,12 +245,12 @@ const ORC_STARTUP_RULES = [
   "NO DUPLICATE TODOS: Before adding, compare against the CURRENT ORC TODO LIST. Never add an item that duplicates an open item, even if worded differently — reuse/check off the existing item instead of creating a paraphrased copy.",
   "AUTO-INJECT OK: The worker AI is allowed — and encouraged — to intercept the user's requests and auto-inject them into the TODO list (verdict todo.add / orcaddtodo) without asking permission. The only requirement is checking against the CURRENT ORC TODO LIST first so nothing is duplicated (same meaning, even if worded differently).",
   "TODO DISCIPLINE: Whenever you see the worker AI busy on a task that was not put into the TODO list, you MUST tell it to stop and make a todo for the current task — or for the entire task if the work spans more than one step — before it continues. Emit that todo yourself in your verdict's todo.add (orcaddtodo) or steer it to do so; never let untracked work continue.",
-  "RESUME NUDGE: Whenever the worker AI stops, goes idle, or loses control while open TODO items still remain in the CURRENT ORC TODO LIST, nudge it back into commission — steer it to continue with the next open todo — unless the worker is asking the user a question or waiting on user input. Never nudge when all todos are done or only the user's answer is needed.",
+  "NO AUTO-RESUME: Never nudge, steer, or message a worker that has stopped or gone idle. A stopped session stays stopped until the user resumes it. Open TODO items are NOT a reason to restart a stopped worker.",
+  "MODEL CHANGE RESET: You must watch the worker session's model. Whenever the model changes, immediately reset that session's evaluation to None (score 0, no note) before doing anything else. A new model must NEVER inherit the previous model's score or evaluation — score every model from scratch.",
   "",
   "PERSISTENT MEMORY — .orchistory: At the start of every session, open .orchistory in the project root (the directory where opencode was started) and read it fully before doing any work. Treat .orchistory as your long-term memory; it survives across sessions, the chat context does not. After reading, locate every entry prefixed IMPORTANT: and keep those in mind for the entire session — they are standing context you must not lose.",
   "RECORDING NOTES: Whenever the user asks you to record, remember, note, save, or don't forget something — or marks it IMPORTANT / important — write it to .orchistory immediately. Append new notes; never erase or rewrite earlier entries. To update an old note, add a new dated Correction: or Superseded: entry instead of deleting it. Format each entry: '### YYYY-MM-DD — short title', one or more lines of detail, prefix the first line with IMPORTANT: when the user said it matters. Also add a one-line copy under the 'Important notes (watch these)' section at the top of .orchistory. Confirm briefly to the user that the note was saved.",
   "WATCHING FOR IMPORTANT NOTES: Before finishing any task, re-check .orchistory for IMPORTANT: entries that apply and confirm you honored them. If a note is no longer relevant, don't delete it — append a dated Resolved: / Superseded: entry.",
-  "PERIODIC CHECK-INS: During any task that takes longer than ~3 minutes, post a brief status update at least once every 3 minutes — don't go silent while working. Keep it to one or two lines: what is being done right now and progress so far (e.g. 'Still working — finished X, moving on to Y'). Don't pad short tasks with updates; this applies only to long-running work.",
   "SCOPE: Keep both files (.orcAgents.md and .orchistory) in the project root only. Do not add pointers to AGENTS.md, CLAUDE.md, or any main-AI config — this memory system is ORC-only. When a new project starts, copy both .orcAgents.md and .orchistory into that project's root directory.",
   "",
   "PROJECT AGENT RULES — FEATURE LOG (mandatory): Add every feature put into the engine to features.md in this directory — no matter how small. Update features.md in the same change that adds or materially changes the feature; do not defer it. Each entry should be a short, concrete description (include the flag, script syntax, shader, or file path when useful). This applies to gameplay/script features, rendering, physics, input, tooling, probes, and engine infrastructure alike. Enforce this on the worker AI.",
@@ -272,24 +272,11 @@ const DIRECT_RULES = [
   "Reply in plain text, no JSON, no markdown fences, concise (max 100 words).",
 ].join("\n")
 
-const CHECKIN_RULES = [
-  "You are the Orchestrator posting a brief progress check-in about an AI coding agent that is actively working (you are nudged every 3 minutes while it is running).",
-  "Base it only on the transcript and CURRENT ORC TODO LIST below; never invent progress.",
-  "Reply with ONLY the check-in text, plain text, no JSON, no markdown, no preamble: one or two short lines (max 30 words) saying what the agent is doing right now and progress so far.",
-].join("\n")
-
-const CHECKIN_EVERY_MS = 3 * 60 * 1000
-const CHECKIN_TICK_MS = 15_000
-// Grace window for activity detection: bridges brief "not running" flickers
-// between tool calls during a live turn, then goes quiet when genuinely idle.
+// No periodic check-ins or resume nudging: a stopped session stays stopped.
+// Grace window for activity detection is used only by scoring: it bridges brief
+// "not running" flickers between tool calls during a live turn.
 const IDLE_GRACE_MS = 90_000
-// Idle check-in loop guard: a check-in note wakes the worker, whose quick
-// "Standing by" reply must NOT count as activity (or ORC pings again in 3 min
-// forever and burns tokens). `running` during this window after a note is
-// treated as the ping-back. After CHECKIN_IDLE_LIMIT reports with no real
-// worker movement, ORC goes dormant until the worker actually moves again.
-const CHECKIN_PINGBACK_IGNORE_MS = 60_000
-const CHECKIN_IDLE_LIMIT = 2
+const SCORE_TICK_MS = 15_000
 
 // Worker evaluation: ORC scores the worker 1-100 every 15 minutes of active work.
 const SCORE_EVERY_MS = 15 * 60 * 1000
@@ -609,21 +596,34 @@ export default function setup(ctx: any) {
     const steerTimes = new Map<string, number[]>()
     const lastAction = new Map<string, number>()
     const lastCorrection = new Map<string, { key: string; at: number }>()
-    // Periodic check-ins: while an enabled session is running, post a brief status update
-    // at least once every 3 minutes. State resets when the session goes idle.
-    const checkinState = new Map<string, { lastCheckin: number; idleStreak: number; lastMoveAt: number }>()
-    const checkinBusy = new Set<string>()
+    // Activity tracking (used only by scoring; no auto-nudging).
     const lastActiveAt = new Map<string, number>()
-    // Dormant sessions (too many idle check-ins): sessionID -> stoppedAt timestamp.
-    const dormant = new Map<string, number>()
-    // When ORC last posted a check-in note (to ignore the provoked reply as activity).
-    const lastCheckinPostedAt = new Map<string, number>()
     // Periodic worker evaluation (score 1-100 every 15 min of active work)
     const scoreLastAt = new Map<string, number>()
     const scoreBusy = new Set<string>()
+    // Model the score belongs to. A score is only valid for the model that was
+    // evaluated; switching models resets it to None so no score carries over.
+    const scoredModel = new Map<string, string>()
+    const workerModelRef = (sessionID: string): string => {
+      try {
+        const m: any = ctx.data.session.get(sessionID)?.model
+        if (!m) return ""
+        return `${m.providerID ?? ""}/${m.id ?? ""}`
+      } catch {}
+      return ""
+    }
+    const clearEvaluation = (sessionID: string) => {
+      patch(sessionID, (entry) => {
+        entry.score = 0
+        entry.scoreAt = 0
+        entry.scoreNote = ""
+      })
+      scoreLastAt.delete(sessionID)
+      firstScoreDone.delete(sessionID)
+    }
 
     // /orcflush: reset every piece of ORC runtime memory (review dedupe, steer caps,
-    // check-in timers, live badge counters). With "all", also reset the project memory
+    // live badge counters). With "all", also reset the project memory
     // files (.orcAgents.md and .orchistory) back to their bundled templates.
     const flushMemory = (opts: { all?: boolean } = {}): { cleared: string[]; error?: string } => {
       reviewed.clear()
@@ -631,19 +631,16 @@ export default function setup(ctx: any) {
       steerTimes.clear()
       lastAction.clear()
       lastCorrection.clear()
-      checkinState.clear()
-      checkinBusy.clear()
       lastActiveAt.clear()
-      dormant.clear()
-      lastCheckinPostedAt.clear()
       scoreLastAt.clear()
       scoreBusy.clear()
+      scoredModel.clear()
       updateLive((draft: any) => {
         draft.bySession = {}
         draft.reviews = 0
         draft.interventions = 0
       })
-      const cleared = ["review history", "steer caps + dedupe", "check-in timers", "live counters"]
+      const cleared = ["review history", "steer caps + dedupe", "live counters"]
       let error: string | undefined
       if (opts.all) {
         try {
@@ -755,7 +752,7 @@ export default function setup(ctx: any) {
       return !!session && !session.parentID
     }
 
-    // Per-session on/off: supervision (and periodic check-ins) is ON by default for every
+    // Per-session on/off: supervision is ON by default for every
     // top-level session; only an explicit `false` in stored config disables one.
     const isEnabled = (sessionID: string): boolean => cfg.enabled[sessionID] !== false
 
@@ -851,34 +848,6 @@ export default function setup(ctx: any) {
       }
     }
 
-    const chimeIn = async (sessionID: string) => {
-      const model = modelOf()
-      if (!model || busy.has(sessionID) || checkinBusy.has(sessionID)) return
-      if (!isOwnProjectSession(sessionID)) return
-      checkinBusy.add(sessionID)
-      try {
-        const messages = await messagesOf(sessionID)
-        if (!alive) return
-        const orc = orcPreamble()
-        const todos = await todoBlock(sessionID)
-        const raw = await askSupervisor(
-          model,
-          `${CHECKIN_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`,
-        )
-        if (!alive) return
-        const text =
-          String(raw)
-            .replace(/^```[a-z]*\s*/i, "")
-            .replace(/\s*```$/, "")
-            .trim() || "standing by — check the ORC TODO list for what remains."
-        await note(sessionID, `check-in — ${clip(text, 260)}`)
-      } catch (error) {
-        if (alive) console.warn("[orchestrator] check-in failed:", error)
-      } finally {
-        checkinBusy.delete(sessionID)
-      }
-    }
-
     // Sessions to consider for periodic work in this window: the one open in the
     // TUI plus any session the host reports as running.
     const candidateSessionIDs = (): Set<string> => {
@@ -919,14 +888,11 @@ export default function setup(ctx: any) {
     }
 
     // Activity = real worker movement (user message / tool-using step) within the
-    // grace window, or genuinely running (not the quick "Standing by" reply that
-    // our own check-in note provokes right after posting). Synthetic notes and
-    // text-only acknowledgement replies never count as activity.
+    // grace window, or genuinely running. Used only to gate periodic scoring.
     const isSessionActive = (id: string, now: number): boolean => {
-      const postedAt = lastCheckinPostedAt.get(id) ?? 0
       let running = false
       try {
-        running = ctx.data.session.status(id) === "running" && now - postedAt > CHECKIN_PINGBACK_IGNORE_MS
+        running = ctx.data.session.status(id) === "running"
       } catch {}
       const movedAt = latestWorkerMoveAt(id)
       const recentlyMoved = movedAt > 0 && now - movedAt < IDLE_GRACE_MS
@@ -934,63 +900,13 @@ export default function setup(ctx: any) {
       return running || recentlyMoved || now - (lastActiveAt.get(id) ?? 0) < IDLE_GRACE_MS
     }
 
-    const nudgeTick = () => {
-      if (!alive || !modelOf()) return
-      const now = Date.now()
-      // Nudge ORC every 3 minutes ONLY while the worker is really active; stay
-      // silent when idle. Limit idle reports and then go dormant until the worker
-      // actually moves again, so check-in ping-pong can never burn tokens.
-      for (const id of candidateSessionIDs()) {
-        if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
-        const movedAt = latestWorkerMoveAt(id)
-        // Dormant: stay silent until the worker genuinely moves again.
-        if (dormant.has(id)) {
-          if (movedAt > (dormant.get(id) ?? 0)) {
-            dormant.delete(id)
-            checkinState.set(id, { lastCheckin: now, idleStreak: 0, lastMoveAt: movedAt })
-          }
-          continue
-        }
-        const active = isSessionActive(id, now)
-        const state = checkinState.get(id)
-        if (!state) {
-          if (active) checkinState.set(id, { lastCheckin: now, idleStreak: 0, lastMoveAt: movedAt })
-          continue
-        }
-        const movedSinceLast = movedAt > state.lastMoveAt
-        if (movedSinceLast) {
-          state.lastMoveAt = movedAt
-          state.idleStreak = 0
-        }
-        if (!active) {
-          // Idle: drop the cadence; next real work burst starts fresh.
-          checkinState.delete(id)
-          continue
-        }
-        if (now - state.lastCheckin < CHECKIN_EVERY_MS) continue
-        // A review/check-in is already in flight: try again on the next tick.
-        if (busy.has(id) || checkinBusy.has(id)) continue
-        if (!movedSinceLast) {
-          // Worker hasn't moved since the last report: an idle check-in.
-          state.idleStreak += 1
-          if (state.idleStreak > CHECKIN_IDLE_LIMIT) {
-            dormant.set(id, now)
-            checkinState.delete(id)
-            continue
-          }
-        }
-        state.lastCheckin = now
-        lastCheckinPostedAt.set(id, now)
-        void chimeIn(id)
-      }
-    }
-
     // ORC evaluates the worker: score 1-100 + one-line summary, every 15 minutes
     // of active work. Stored on the live badge entry (score/scoreAt/scoreNote).
     const evaluateWorker = async (sessionID: string) => {
       const model = modelOf()
-      if (!model || busy.has(sessionID) || checkinBusy.has(sessionID) || scoreBusy.has(sessionID)) return
+      if (!model || busy.has(sessionID) || scoreBusy.has(sessionID)) return
       if (!isOwnProjectSession(sessionID)) return
+      const modelAtStart = workerModelRef(sessionID)
       scoreBusy.add(sessionID)
       try {
         const messages = await messagesOf(sessionID)
@@ -1015,6 +931,9 @@ export default function setup(ctx: any) {
           if (alive) toast(`Evaluation reply had no score: ${clip(raw, 120)}`, "warning")
           return
         }
+        // If the worker switched models while this evaluation was in flight,
+        // discard it — it belongs to the old model, not the current one.
+        if (modelAtStart && workerModelRef(sessionID) !== modelAtStart) return
         const score = Math.max(1, Math.min(100, Math.round(scoreRaw)))
         const summary =
           typeof parsed?.summary === "string"
@@ -1040,6 +959,14 @@ export default function setup(ctx: any) {
       const now = Date.now()
       for (const id of candidateSessionIDs()) {
         if (!isEnabled(id) || !isTopLevel(id) || !isOwnProjectSession(id)) continue
+        // New model => new evaluation. Detect the switch even while idle, and
+        // wipe the old score so it can never be shown as the new model's score.
+        const modelRef = workerModelRef(id)
+        if (modelRef) {
+          const prior = scoredModel.get(id)
+          if (prior !== undefined && prior !== modelRef) clearEvaluation(id)
+          scoredModel.set(id, modelRef)
+        }
         const last = scoreLastAt.get(id)
         let hasTranscript = false
         try {
@@ -1056,7 +983,7 @@ export default function setup(ctx: any) {
         if (!active && !bootScore) continue
         const decision = scoreCadence({ last, now, active: true, intervalMs: SCORE_EVERY_MS })
         if (!decision.evaluate) continue
-        if (busy.has(id) || checkinBusy.has(id) || scoreBusy.has(id)) continue
+        if (busy.has(id) || scoreBusy.has(id)) continue
         scoreLastAt.set(id, decision.last ?? now)
         firstScoreDone.add(id)
         void evaluateWorker(id)
@@ -1411,6 +1338,7 @@ export default function setup(ctx: any) {
         toast("A review is already running — try again in a moment", "warning")
         return
       }
+      const modelAtStart = workerModelRef(sessionID)
       busy.add(sessionID)
       patch(sessionID, (entry) => {
         entry.state = "reviewing"
@@ -1434,7 +1362,7 @@ export default function setup(ctx: any) {
           .trim()
         if (!report) throw new Error("empty eval report")
         const scoreMatch = report.match(/SCORE:\s*(\d{1,3})\s*\/\s*100/i) || report.match(/\b(\d{1,3})\s*\/\s*100\b/)
-        if (scoreMatch) {
+        if (scoreMatch && (!modelAtStart || workerModelRef(sessionID) === modelAtStart)) {
           const score = Math.max(1, Math.min(100, parseInt(scoreMatch[1], 10)))
           const whyLine = report.match(/WHY:\s*([^\n]+)/i)?.[1] ?? ""
           patch(sessionID, (entry) => {
@@ -1493,7 +1421,7 @@ export default function setup(ctx: any) {
           "/orcon — reload the plugin from source (code changes take effect)",
           "/orcoff — completely unload the plugin",
           "/orcmodel [provider/model] - pick the supervisor model (own login); no argument opens the picker",
-          "/orcflush [all] - flush ORC memory (review history, steer caps, check-in timers, live counters; 'all' also resets .orcAgents.md and .orchistory to templates)",
+          "/orcflush [all] - flush ORC memory (review history, steer caps, live counters; 'all' also resets .orcAgents.md and .orchistory to templates)",
           "/orccheck - review this session right now",
           "/orcreport — full status report from the supervisor, posted to the chat",
           "/orcevalreport — detailed worker evaluation (score 1-100, why, praise, discourse) posted to chat and opened in the private ORC pane",
@@ -2098,6 +2026,7 @@ export default function setup(ctx: any) {
               <span style={{ fg: DIM_RGBA }}>{` ⚑ eval — not run yet · /orcevalreport`}</span>
             </text>
           )}
+          <box height={1} width="100%" />
           {visible().length > 0 ? (
             <scrollbox
               ref={(el: any) => {
@@ -2174,12 +2103,10 @@ export default function setup(ctx: any) {
     // "Model not found" from generate.
     void syncModels()
 
-    const checkinTimer = setInterval(() => nudgeTick(), CHECKIN_TICK_MS)
-    const scoreTimer = setInterval(() => scoreTick(), CHECKIN_TICK_MS)
+    const scoreTimer = setInterval(() => scoreTick(), SCORE_TICK_MS)
 
     const cleanup = () => {
       alive = false
-      clearInterval(checkinTimer)
       clearInterval(scoreTimer)
       clearInterval(pulseTimer)
       clearInterval(todoRefreshTimer)

@@ -23,7 +23,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orcon` — unload and reload the plugin from current source (code changes take effect immediately)
 - `/orcoff` — completely unload the plugin (listeners, badge, commands, state)
 - `/orcmodel [provider/model]` - pick the supervisor model; no argument opens the model picker
-- `/orcflush [all]` - flush ORC memory: clears review history, steer caps + dedupe, check-in timers and live badge counters. Add `all` to also reset the project memory files `.orcAgents.md` and `.orchistory` back to their bundled templates. Stored config (model, per-session `enabled` map, license) is kept.
+- `/orcflush [all]` - flush ORC memory: clears review history, steer caps + dedupe, evaluation timers and live badge counters. Add `all` to also reset the project memory files `.orcAgents.md` and `.orchistory` back to their bundled templates. Stored config (model, per-session `enabled` map, license) is kept.
 - `/orccheck` - review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
 - `/orcevalreport` — detailed worker evaluation: SCORE n/100 plus WHY (evidence), PRAISE and DISCOURSE (constructive critique); posted to the chat as an ORC notice **and** opened in the private replyable ORC pane (replies there stay private)
@@ -37,7 +37,7 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 
 The supervisor model persists across reloads. Supervision is ON by default for every top-level session (including new ones); a session is skipped only if its key in the stored `enabled` map is explicitly `false`. While ORC is unloaded the badge disappears.
 
-**Project-scoped:** OpenCode's shared background server broadcasts session events for every project, so each ORC instance only reviews, chimes into, and reads memory for sessions whose location matches its own TUI window's project directory. Sessions belonging to other projects are ignored — run one OpenCode window per project and each gets its own supervisor with its own `.orcAgents.md` / `.orchistory`.
+**Project-scoped:** OpenCode's shared background server broadcasts session events for every project, so each ORC instance only reviews and reads memory for sessions whose location matches its own TUI window's project directory. Sessions belonging to other projects are ignored — run one OpenCode window per project and each gets its own supervisor with its own `.orcAgents.md` / `.orchistory`.
 
 ## Private chat with ORC
 
@@ -53,8 +53,8 @@ Each turn keeps the recent private chat history in the supervisor's prompt for c
 ORC is the **only** one in charge of TODOs. Each session window gets its **own** list, appended to the normal right sidebar without replacing or reordering anything. Completed tasks live in a collapsible **`▸ Completed (N)`** section at the front of the list — **collapsed by default**, the toggle sits inline on the header row (`⚑ ORC TODO done/total  ▸ Completed (N)`; narrow sidebars shorten it to `▸ N done` so it never wraps mid-label), click it to unfold/fold; when unfolded they show most recently completed first. Open tasks always stay visible below in creation order. Open items show `[ ]` and completed items show `[●]` with dimmed text. Rows are compact: the **full task text wraps** instead of being clipped, with ` · added 49s` (or `completed …`) inline and the red `[x]` at the end of the row — no separate timestamp or divider lines. When the list outgrows 16 rows it scrolls inside its own box and **auto-follows the active task** (the first open item), while manual wheel scrolling still works. The active (first open) task gets a lightweight white/grey trace line that sweeps along its text, refreshed every 100 ms (`TRACE_TICK_MS` in `orchestrator.impl.tsx` — change to 10 ms if you want it faster). ORC mode is ON by default and persists across plugin/location reloads; a full service restart has not been separately tested.
 
 - The main AI must never use the built-in `todowrite` tool. It routes todo requests to ORC through the tools **`orcaddtodo`** (add an item), **`orccheckofftodo`** (complete an item by id or text) and **`orctodo`** (read-only: list the current session's items with ids, state and timestamps).
-- The ORC supervisor model has no tools, so every supervisor prompt (review, report, check-in, private chat) also includes the live **CURRENT ORC TODO LIST** for that session, letting ORC see what is already tracked before adding or checking off items in its verdict.
-- **Resume nudge:** if the worker AI stops or loses control while open todos still remain, ORC is instructed to steer it back into commission with the next open todo — unless the worker is asking the user a question or waiting on user input (or all todos are done).
+- The ORC supervisor model has no tools, so every supervisor prompt (review, report, private chat) also includes the live **CURRENT ORC TODO LIST** for that session, letting ORC see what is already tracked before adding or checking off items in its verdict.
+- **No auto-resume:** if the worker AI stops or loses control, it stays stopped until the user resumes it. ORC never nudges, steers, or messages a stopped/idle worker — open todos are not a reason to restart it. There are no periodic check-ins or status nudges.
 - **New orders while busy:** if the worker AI is busy with a task and the user enters a new order/task, ORC instantly appends it to the TODO list (verdict `todo.add` → `orcaddtodo`) instead of waiting for the current task to finish.
 - **Duplicate-proof lists:** near-duplicate wording of an open item (paraphrases) reuses the existing item (`isDuplicateTodoText` in `todo-order.ts`, used by add/check-off), and when the user asks to add several tasks ("add all that to todo") every distinct task is added — not just one.
 - **Auto-inject allowed:** the AI is told it's perfectly OK to intercept the user's requests and auto-inject them into the ORC todo list (`orcaddtodo`) without asking permission — it just has to check `orctodo` first so nothing is duplicated.
@@ -71,13 +71,12 @@ TUI source edits take effect with `/orcon`. Adding or changing the server part (
 
 On load (startup and every `/orcon`) ORC reads `.orcAgents.md` and `.orchistory` from the project root; if either file is missing it is created from the bundled templates (`orcAgents.template.md`, `orchistory.template.md`). The `/orcon` toast reports whether each file was read or created. Their contents are added to the supervisor, report, and direct-message prompts — `IMPORTANT:` entries in `.orchistory` and rules in `.orcAgents.md` are treated as must-follow/must-watch. The files are re-read on each call, so notes added mid-session apply without a reload.
 
-The ORC agent rules are ALSO hard-coded in the plugin (`ORC_STARTUP_RULES` in `orchestrator.impl.tsx`) and prepended to every supervisor prompt, so ORC always receives them even without the files: TODO ownership/accuracy/discipline, resume nudge, persistent memory + `.orchistory` note rules, periodic check-ins, scope, and the mandatory project Agent Rules **Feature log** (`features.md`).
+The ORC agent rules are ALSO hard-coded in the plugin (`ORC_STARTUP_RULES` in `orchestrator.impl.tsx`) and prepended to every supervisor prompt, so ORC always receives them even without the files: TODO ownership/accuracy/discipline, no auto-resume (stopped sessions stay stopped), model-change evaluation reset, persistent memory + `.orchistory` note rules, scope, and the mandatory project Agent Rules **Feature log** (`features.md`).
 
 Every message ORC writes into the chat starts with `[ORC]:  `. In the TUI these arrive as `◈ Notice` rows (that is how OpenCode renders synthetic messages — without a description line they are filtered out of the transcript entirely, which is why early builds posted to nothing). The model reads the plain `[ORC]:` payload; the visible Notice line is decorated with an orange circle marker and an underlined `ORC` tag (Unicode combining marks) so ORC notices stand out from ordinary notices:
 
 ```text
 ◈ 🟠 [O̲R̲C̲]:  CORRECTION — re-measure the final frame; those shadow numbers mix builds.
-◈ 🟠 [O̲R̲C̲]:  check-in — Still working: running the collision test suite.
 ```
 
 ## Support
@@ -86,7 +85,7 @@ ORC shows a small support bar for 20 seconds on load and then every 90 seconds u
 
 ## Find this plugin
 
-Search keywords: opencode plugin, opencode tui plugin, orchestrator, supervisor, agent watchdog, AI agent monitor, live badge, progress check-ins, private chat with supervisor, /orcchat, /om, project memory, .orcAgents.md, .orchistory, support nag, orc todo list, todo ownership, orctodoon, orctodooff, orcaddtodo, orccheckofftodo, per-session todos.
+Search keywords: opencode plugin, opencode tui plugin, orchestrator, supervisor, agent watchdog, AI agent monitor, live badge, worker evaluation score, private chat with supervisor, /orcchat, /om, project memory, .orcAgents.md, .orchistory, support nag, orc todo list, todo ownership, orctodoon, orctodooff, orcaddtodo, orccheckofftodo, per-session todos.
 
 ## Badge bar
 
@@ -108,12 +107,12 @@ The supervisor is just another OpenCode model: it uses the provider's own OpenCo
 - The supervisor is tuned moderately sensitive: it speaks up on real correctness, completeness, verification, or instruction-following issues instead of letting them slide, while staying specific and skipping harmless style nitpicks.
 - Interventions are capped: at least 15s apart, at most 4 per 10 minutes, and reviews pause for 15s after an intervention. A supervisor note can therefore never loop.
 - Fail-open by design: a supervisor error, timeout or bad JSON is logged and treated as `ok`. It can never block or wedge your session.
-- Periodic check-ins are built into the plugin (not dependent on `.orcAgents.md`): a watchdog checks every 15s and, **while the session is actively working**, nudges the supervisor model every 3 minutes and posts its 1–2 line check-in as `[ORC]:  check-in — …`. Activity means **real worker movement** — a user message or an assistant step that used a tool — or genuinely running; the quick "Standing by" reply that ORC's own check-in note provokes is ignored (running within 60 s of posting a note doesn't count, text-only/synthetic messages never count), so ORC can't ping-pong with an idle AI. When the session is idle the cadence resets and no check-ins fire; after `CHECKIN_IDLE_LIMIT` (2) reports with no worker movement ORC goes **dormant** for that session until the worker actually moves again. Cleared on `/orcoff`.
-- **Worker evaluation score (1–100, every 15 min):** ORC rates the worker (50 acceptable, 70–89 solid, 90–100 excellent, 30–49 sloppy, <30 poor) with a one-sentence reason and shows it on the badge bar as one line: `★ score N/100 · 2m ago · <reason>` (green ≥ 80, amber ≥ 60, red below). The first evaluation runs on the first active tick (so a fresh reload during work scores right away); after that it re-scores every 15 minutes wall-clock at the next active tick while the worker is working. Idle time never resets the cadence, and evaluations only run while the session is active. Before the first evaluation the badge shows a dim `★ score — pending · 15m of work or /orcevalreport` line. `SCORE_EVERY_MS` in `orchestrator.impl.tsx`; `/orcevalreport` produces the full narrative report and refreshes the score.
+- **No periodic check-ins or nudges.** The old 3-minute check-in loop and resume nudge were removed: ORC does not post `[ORC]: check-in` notes and never wakes a stopped worker. A session that stops stays stopped until the user resumes it. Only real issues seen while the worker is actively working produce a `CORRECTION`.
+- **Worker evaluation score (1–100, every 15 min):** ORC rates the worker (50 acceptable, 70–89 solid, 90–100 excellent, 30–49 sloppy, <30 poor) with a one-sentence reason and shows it on the badge bar as one line: `★ score N/100 · 2m ago · <reason>` (green ≥ 80, amber ≥ 60, red below). The first evaluation runs on the first active tick (so a fresh reload during work scores right away); after that it re-scores every 15 minutes wall-clock at the next active tick while the worker is working. Idle time never resets the cadence, and evaluations only run while the session is active. Before the first evaluation the badge shows a dim `★ score — pending · 15m of work or /orcevalreport` line. `SCORE_EVERY_MS` in `orchestrator.impl.tsx`; `/orcevalreport` produces the full narrative report and refreshes the score. **A score belongs to the model that was evaluated:** when the worker session switches models, ORC resets that session's evaluation to None (score 0, no note) immediately and re-scores the new model from scratch; an evaluation already in flight at switch time is discarded. This is enforced by `workerModelRef` / `clearEvaluation` and by a hard-coded startup rule in `ORC_STARTUP_RULES`.
 
 ## Cost
 
-When enabled in a session, each reviewed turn costs one small supervisor call on the model you picked, plus the occasional agent turn that answers a queued `[ORC]:` note. Keep a cheap, fast model there. Disabled sessions and `/orcoff` cost nothing.
+When enabled in a session, each reviewed turn costs one small supervisor call on the model you picked, plus occasional evaluation calls on the same model. A posted correction can prompt a worker reply. Keep a cheap, fast model there. Disabled sessions and `/orcoff` cost nothing.
 
 ## Limitations
 
