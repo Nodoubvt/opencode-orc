@@ -56,3 +56,9 @@ Read this file at the start of every ORC session in this project.
 - The shared sheet (`~/.orcScores.md`) stores a **running average** of all evaluations per evaluated model (`providerID/modelID`), so one exceptional night cannot hold the top spot forever; later weaker scores pull the average down. `/showscore` lists highest average first, with each model's **carried-over total time logged** across every session that used it. A single peak is kept only for reference.
 - Scores and time logged belong to the **evaluated model**: when the worker switches models, reset that session's evaluation to None and re-score from scratch; never inherit the old model's score.
 - `/orcevalreport` posts a full report with a `BREAKDOWN:` line of every category rating. `/orcshowcata` lists all categories plus that model's most recent report card. `/scorereset` is **USER-ONLY** — ORC and the worker AI must never call it or modify the shared score store.
+
+## 8. Spectate mode — `/orcspectate` / `/orcspectateoff`
+- While spectate mode is ON, ORC is a **silent observer**. It does **not** talk to the worker/main AI in any way: no `[ORC]` chat notes, no corrections, no steers, no stop/interrupt requests, no status reports, no direct messages and no private chat.
+- ORC does **not** get involved with code and offers **no AI/code advice**, next steps or technical suggestions.
+- ORC only runs **evaluation reports/scores** (periodic score + `/orcevalreport`, using the rubric in §7; reports are shown privately to the user) and operates the **TODO list** (`orcaddtodo` / `orccheckofftodo` / `orctodo`).
+- `/orcspectateoff` restores normal supervision. The badge shows a `◉ ORC SPECTATE ON` banner while spectate mode is active.

@@ -394,6 +394,7 @@ const ORC_STARTUP_RULES = [
   "SHARED SCORE SHEET — HOW SCORING WORKS: Every evaluation scores the worker on a 35-category weighted rubric (`SCORE_CATEGORIES` in orchestrator.impl.tsx). Each category is rated 1-20 (20 = outstanding; a rating above 20 is allowed without a cap only for exceptional work). The composite is round(100 × Σ(rating × weight) / 245 / 20, 1 decimal), and the score is RECOMPUTED from the category ratings — never report a score that does not match its breakdown. /orcevalreport emits a BREAKDOWN line with every category rating.",
   "RUNNING AVERAGE: The shared sheet (~/.orcScores.md) stores a RUNNING AVERAGE of all evaluations per evaluated model (providerID/modelID), not the best-ever score. Later weaker evaluations pull the average down, so one exceptional night cannot hold the top spot forever. /showscore lists models highest average first with each model's carried-over time logged; a single peak is kept only for reference. Time logged is the TOTAL time that model was used across all sessions, never per-session only. Scores and time belong to the evaluated model — never carry them over when the worker switches models (reset to None first).",
   "SCORE COMMANDS: /showscore (shared sheet in chat + modal), /orcshowcata (all 35 categories plus the current model's most recent report card), /scorereset (USER-ONLY — clears the shared sheet). ORC and the worker AI must never call /scorereset or otherwise modify the shared score store; only the user can do that.",
+  "SPECTATE MODE (/orcspectate turns it ON, /orcspectateoff turns it OFF): while spectate mode is on, ORC is a SILENT OBSERVER. Do NOT talk to the worker/main AI in any way — never post [ORC] chat notes, corrections, steers, stop/interrupt requests, reports, direct messages or private chats. Do NOT get involved with code or offer AI/code advice, next steps or technical suggestions. ONLY produce evaluation reports/scores (the periodic score and /orcevalreport, using the rubric above) and operate the TODO list (the worker/main AI keeps using orcaddtodo / orccheckofftodo / orctodo).",
 ].join("\n")
 
 const REPORT_RULES = [
@@ -579,8 +580,11 @@ export default function setup(ctx: any) {
     }
 
     const [cfg, updateCfg] = ctx.storage.store("config", {
-      initial: { model: null as ModelRef | null, enabled: {} as Record<string, boolean> },
+      initial: { model: null as ModelRef | null, enabled: {} as Record<string, boolean>, spectate: false as boolean },
     })
+    // Spectate mode: ORC is a silent observer — evaluation reports + TODO list
+    // only. No reviews, no corrections/steers, no chat messages to the worker AI.
+    const spectating = (): boolean => (cfg as any).spectate === true
     const [live, updateLive] = ctx.storage.memory("live", {
       initial: {
         bySession: {} as Record<string, LiveEntry>,
@@ -1014,6 +1018,11 @@ export default function setup(ctx: any) {
     }
 
     const note = async (sessionID: string, text: string, delivery?: "steer" | "queue") => {
+      // Hard guarantee: in spectate mode ORC never talks to the worker AI.
+      if (spectating()) {
+        console.debug("[orchestrator] spectate mode: suppressed note:", clip(text, 120))
+        return
+      }
       try {
         const payload = `[ORC]:  ${text}`
         // The TUI renders ONLY a synthetic message's `description` (a one-line notice)
@@ -1193,6 +1202,10 @@ export default function setup(ctx: any) {
 
     const review = async (sessionID: string, options: { force?: boolean } = {}) => {
       try {
+        if (spectating()) {
+          if (options.force) toast("Spectate mode is ON — ORC only evaluates and keeps the TODO list (/orcspectateoff to exit)", "warning")
+          return
+        }
         const model = modelOf()
         if (!model) {
           if (options.force) toast("No supervisor model set — /orcmodel provider/model", "warning")
@@ -1226,6 +1239,13 @@ export default function setup(ctx: any) {
           const prompt = `${SUPERVISOR_RULES}\n\n${orc ? `${orc}\n\n` : ""}${todos ? `${todos}\n\n` : ""}TRANSCRIPT:\n${transcriptOf(messages)}`
           const raw = await askSupervisor(model, prompt)
           if (!alive) return
+          // Toggled into spectate while the review was in flight: drop it.
+          if (spectating()) {
+            patch(sessionID, (entry) => {
+              entry.state = "watching"
+            })
+            return
+          }
           const verdict = parseVerdict(raw)
           // ORC is the sole todo owner: apply any add/checkOff operations it
           // emitted, even when the verdict itself is "ok".
@@ -1330,6 +1350,10 @@ export default function setup(ctx: any) {
     // /orcreport: a full report on demand. Bypasses enabled-state, dedupe, backoff and
     // the note throttle — the user explicitly asked for output right now.
     const report = async (sessionID: string) => {
+      if (spectating()) {
+        toast("Spectate mode is ON — status reports are disabled; use /orcevalreport", "warning")
+        return
+      }
       const model = modelOf()
       if (!model) {
         toast("No supervisor model set — /orcmodel provider/model", "warning")
@@ -1455,6 +1479,10 @@ export default function setup(ctx: any) {
     // ORC's reply is shown above the input in the same modal, so you reply right there.
     // Esc or an empty submit closes the chat; nothing from this chat enters the transcript.
     const privateChat = async (sessionID: string, initial?: string) => {
+      if (spectating()) {
+        toast("Spectate mode is ON — ORC does not chat or give advice (/orcspectateoff to exit)", "warning")
+        return
+      }
       if (!modelOf()) {
         toast("No supervisor model set — /orcmodel provider/model", "warning")
         return
@@ -1588,8 +1616,19 @@ export default function setup(ctx: any) {
           entry.state = "watching"
           entry.reviewedAt = Date.now()
         })
-        // 1) chat channel: ORC notice (worker sees the full payload, user the notice line)
         const headline = Number.isFinite(score) && score > 0 ? `SCORE ${Math.round(score * 10) / 10}` : "eval report"
+        if (spectating()) {
+          // Silent observer: show the report to the USER only. No chat injection
+          // (that would talk to the worker AI) and no interactive AI chat pane.
+          let file = ""
+          try {
+            file = openHtmlPage(".orcEvalReport.html", `ORC eval report — ${headline}`, `<pre>${escapeHtml(report)}</pre>`)
+          } catch {}
+          await ctx.ui.dialog.alert({ title: `ORC eval report — ${headline}`, message: report })
+          toast(file ? `Eval report opened in browser: ${file}` : "Eval report shown", "success")
+          return
+        }
+        // 1) chat channel: ORC notice (worker sees the full payload, user the notice line)
         await note(sessionID, `eval report — ${headline}\n${report}`)
         if (!alive) return
         // 2) private message pane: full report above a reply input; replies stay private
@@ -1641,6 +1680,8 @@ export default function setup(ctx: any) {
           "/orcmsg <msg> (alias /om) — message the supervisor; reply appears in a popup you can reply from",
           "/orcchat — private back-and-forth chat modal with the supervisor",
           "/orcstatus — summary of the current state",
+          "/orcspectate — enter spectate mode: ORC only runs evaluation reports and the TODO list; no reviews, advice, or messages to the AI",
+          "/orcspectateoff — exit spectate mode and restore normal supervision",
           "/orctodoon — ORC takes sole control of TODOs (hides built-in todowrite, shows ORC list in right pane)",
           "/orctodooff — restore the built-in todo tool and hide ORC's list",
           "/regorc — enter your access token",
@@ -1650,6 +1691,7 @@ export default function setup(ctx: any) {
           "",
           "After each turn the supervisor model reads the recent chat and only speaks up when something is wrong. It never blocks you: any supervisor error is ignored.",
           `ORC scores the worker every 15 minutes of active work on a ${SCORE_CATEGORIES.length}-category weighted rubric (each rated 1-20; above 20 only for exceptional work) so scores are fine-grained and unique. The latest evaluation is shown on the badge/sidebar and posted to chat as '[ORC]: score — N'. The shared sheet (~/.orcScores.md) ranks models by their RUNNING AVERAGE across all evaluations, so a single good night cannot hold the top spot; it also keeps the single peak, total time logged per model, and the latest report card. /showscore lists 'N. [average] Model ( time logged: Xhr Ymin )' highest average first; /orcshowcata lists the rubric plus that model's latest category ratings; /scorereset (user only) clears it all.`,
+          "SPECTATE MODE (/orcspectate ON · /orcspectateoff OFF): ORC is a silent observer — it only runs evaluation reports/scores and the TODO list. No reviews, corrections, steers, status reports, private chat, code advice, or chat messages to the AI; evaluation reports are shown privately to you (modal + browser page). The badge shows a ◉ SPECTATE ON banner while active.",
       ].join("\n")
       try {
         const file = openHtmlPage(".orcHelp.html", "Orchestrator supervisor — help", `<pre>${escapeHtml(text)}</pre>`)
@@ -1820,6 +1862,10 @@ export default function setup(ctx: any) {
               toast("Open a session first", "warning")
               return
             }
+            if (spectating()) {
+              toast("Spectate mode is ON — reviews and advice are disabled (/orcspectateoff to exit)", "warning")
+              return
+            }
             void review(sessionID, { force: true })
           },
         },
@@ -1833,6 +1879,10 @@ export default function setup(ctx: any) {
             const sessionID = currentSession()
             if (!sessionID) {
               toast("Open a session first", "warning")
+              return
+            }
+            if (spectating()) {
+              toast("Spectate mode is ON — status reports are disabled; use /orcevalreport", "warning")
               return
             }
             toast("Orchestrator is writing a report…", "info")
@@ -1924,6 +1974,10 @@ export default function setup(ctx: any) {
               toast("Open a session first", "warning")
               return
             }
+            if (spectating()) {
+              toast("Spectate mode is ON — ORC does not chat or give advice (/orcspectateoff to exit)", "warning")
+              return
+            }
             const text = (input ?? "").replace(/^\/(?:orcmsg|om)\s+/i, "").trim()
             if (!text) {
               toast("Usage: /orcmsg <message> (alias /om) — or /orcchat for back-and-forth", "warning")
@@ -1943,6 +1997,10 @@ export default function setup(ctx: any) {
             const sessionID = currentSession()
             if (!sessionID) {
               toast("Open a session first", "warning")
+              return
+            }
+            if (spectating()) {
+              toast("Spectate mode is ON — ORC does not chat or give advice (/orcspectateoff to exit)", "warning")
               return
             }
             void privateChat(sessionID)
@@ -2011,9 +2069,57 @@ export default function setup(ctx: any) {
             const sessionID = currentSession()
             const entry = sessionID ? ((live.bySession[sessionID] ?? emptyEntry()) as LiveEntry) : emptyEntry()
             toast(
-              `ORC ${sessionID && isEnabled(sessionID) ? "ON" : "OFF"} · ${shortName(modelOf(), "no model")} · rev ${entry.reviews} · steer ${entry.interventions} · last ${entry.verdict ?? "none"}${entry.score > 0 ? ` · score ${entry.score}` : ""}`,
+              `ORC ${sessionID && isEnabled(sessionID) ? "ON" : "OFF"}${spectating() ? " · SPECTATE ON (eval + TODO only)" : ""} · ${shortName(modelOf(), "no model")} · rev ${entry.reviews} · steer ${entry.interventions} · last ${entry.verdict ?? "none"}${entry.score > 0 ? ` · score ${entry.score}` : ""}`,
               "info",
             )
+          },
+        },
+        {
+          id: "orchestrator.spectate",
+          title: "Orchestrator: enter spectate mode — silent observer (eval reports + TODO list only)",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcspectate" },
+          run: () => {
+            void (async () => {
+              try {
+                await updateCfg((draft: any) => {
+                  draft.spectate = true
+                })
+                if (!alive) return
+                // Clear any stale verdict/advice from the badge.
+                updateLive((draft: any) => {
+                  for (const entry of Object.values(draft.bySession ?? {}) as any[]) {
+                    entry.state = "watching"
+                    entry.message = ""
+                    entry.verdict = null
+                  }
+                })
+                toast("ORC spectate mode ON — evaluation reports + TODO list only; no reviews, advice, or messages to the AI", "success")
+              } catch (error) {
+                toast(`Spectate toggle failed: ${String(error)}`, "error")
+              }
+            })()
+          },
+        },
+        {
+          id: "orchestrator.spectateoff",
+          title: "Orchestrator: exit spectate mode — restore normal supervision",
+          group: "Orchestrator",
+          palette: true,
+          slash: { name: "orcspectateoff" },
+          run: () => {
+            void (async () => {
+              try {
+                await updateCfg((draft: any) => {
+                  draft.spectate = false
+                })
+                if (!alive) return
+                toast("ORC spectate mode OFF — normal reviews and advice restored", "success")
+              } catch (error) {
+                toast(`Spectate toggle failed: ${String(error)}`, "error")
+              }
+            })()
           },
         },
         {
@@ -2168,21 +2274,34 @@ export default function setup(ctx: any) {
             </box>
           ) : null}
           {on() && topLevel() ? (
-            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={bannerColor()}>
+            <box width="100%" flexDirection="row" justifyContent="center" backgroundColor={spectating() ? HILITE_RGBA : bannerColor()}>
               <text>
-                <span style={{ bg: bannerColor(), fg: on() || entry().state === "stopping" ? INK_RGBA : ORC_RGBA, bold: true }}>
-                  {`── ⚑ ORC ON · ${shortName(model(), "no supervisor model")} · ${stateText()} ── `}
-                  <span onMouseDown={() => ctx.keymap.dispatch("orchestrator.off")}>/orcoff</span>
+                <span style={{ bg: spectating() ? HILITE_RGBA : bannerColor(), fg: on() || entry().state === "stopping" ? INK_RGBA : ORC_RGBA, bold: true }}>
+                  {spectating()
+                    ? `── ◉ ORC SPECTATE ON · ${shortName(model(), "no supervisor model")} · eval + TODO only ── `
+                    : `── ⚑ ORC ON · ${shortName(model(), "no supervisor model")} · ${stateText()} ── `}
+                  {spectating() ? (
+                    <span onMouseDown={() => ctx.keymap.dispatch("orchestrator.spectateoff")}>/orcspectateoff</span>
+                  ) : (
+                    <span onMouseDown={() => ctx.keymap.dispatch("orchestrator.off")}>/orcoff</span>
+                  )}
                   <span onMouseDown={() => void pickModel()}> · /orcmodel</span>
                   <span onMouseDown={() => void showHelp()}> · /orchelp</span>
                   {!checkShape(vault.key ?? "") ? (
-                    <span style={{ bg: bannerColor(), fg: INK_RGBA, bold: true }}>{` · [ nag ${nagCountdown()} ]`}</span>
+                    <span style={{ bg: spectating() ? HILITE_RGBA : bannerColor(), fg: INK_RGBA, bold: true }}>{` · [ nag ${nagCountdown()} ]`}</span>
                   ) : null}
                 </span>
               </text>
             </box>
           ) : null}
-          {on() && topLevel() ? (
+          {on() && topLevel() && spectating() ? (
+            <text>
+              <span style={{ fg: HILITE_RGBA, bold: true }}>{`  ◉ SPECTATE — silent observer: evaluation reports + TODO list only · no reviews, advice or messages to the AI · `}</span>
+              <span onMouseDown={() => ctx.keymap.dispatch("orchestrator.spectateoff")}>{`/orcspectateoff`}</span>
+              <span style={{ fg: ORC_RGBA }}>{` · main ${mainStatus()}`}</span>
+            </text>
+          ) : null}
+          {on() && topLevel() && !spectating() ? (
             <text>
               <span style={{ fg: ORC_RGBA }}>
                 {`  rev ${entry().reviews}${entry().reviewedAt ? ` · reviewed ${age(entry().reviewedAt)}` : ""} · steer ${entry().interventions} · `}
@@ -2206,7 +2325,7 @@ export default function setup(ctx: any) {
               <span style={{ fg: DIM_RGBA }}>{`  ★ score — pending · 15m of work or /orcevalreport`}</span>
             </text>
           ) : null}
-          {on() && topLevel() && entry().message ? (
+          {on() && topLevel() && !spectating() && entry().message ? (
             <text>
               <span style={{ fg: entry().verdict === "stop" ? STOP_RGBA : STEER_RGBA }}>
                 {`  ⚑ ${clip(entry().message, 140)}`}

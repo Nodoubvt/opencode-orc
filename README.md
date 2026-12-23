@@ -26,14 +26,16 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 - `/orcflush [all]` - flush ORC memory: clears review history, steer caps + dedupe, evaluation timers and live badge counters. Add `all` to also reset the project memory files `.orcAgents.md` and `.orchistory` back to their bundled templates. Stored config (model, per-session `enabled` map, license) is kept.
 - `/orccheck` - review this session right now
 - `/orcreport` — full status report (STATUS / HAPPENED / ISSUES / NEXT), posted to the chat immediately — bypasses every throttle
-- `/orcevalreport` — detailed worker evaluation: `SCORE: n` plus a `BREAKDOWN:` of every rubric category, then WHY (evidence), PRAISE and DISCOURSE (constructive critique); posted to the chat as an ORC notice **and** opened in the private replyable ORC pane (replies there stay private)
+- `/orcevalreport` — detailed worker evaluation: `SCORE: n` plus a `BREAKDOWN:` of every rubric category, then WHY (evidence), PRAISE and DISCOURSE (constructive critique); posted to the chat as an ORC notice **and** opened in the private replyable ORC pane (replies there stay private). In spectate mode it is shown privately to you (modal + `~/.orcEvalReport.html`) and never injected into the chat
 - `/showscore` (aliases `/orcscores`, `/orcshowscore`) — posts the shared running-average-per-model sheet to chat, opens a modal, **and** opens a full HTML table at `~/.orcScores.html`; chat rows are `1. [91] Hy4 flash ( time logged: 3hr 43min )` — no timestamps
 - `/orcshowcata` — lists all 35 rubric categories and the current model's latest report card: a compact line in chat plus a **full HTML page opened in your browser** (`~/.orcShowCata.html`), so no rows are clipped by the TUI dialog height; ratings are color-coded **red (lowest) → blue (highest)** with a legend
 - `/orchelp` — full command help in chat and in a browser page (`~/.orcHelp.html`) instead of a cut-off modal
 - `/scorereset` — **user-only** slash command: clears the shared score sheet and `~/.orcScores.md` immediately; the worker AI has no tool or RPC access to this
 - `/orcmsg <msg>` (alias `/om`) — send a message directly to the supervisor; its reply opens in a replyable popup so you can keep talking from the same modal (Esc or empty submit closes). Never injected into the Worker's transcript
 - `/orcchat` — open a private back-and-forth chat modal with the supervisor; each reply shows above the input, history is kept for the chat session, and nothing enters the transcript
-- `/orcstatus` — quick summary of the current state
+- `/orcstatus` — quick summary of the current state (includes `SPECTATE ON` when active)
+- `/orcspectate` — **enter spectate mode:** ORC becomes a silent observer and only runs evaluation reports/scores plus the TODO list. No reviews, corrections, steers, status reports, private chat, code advice, or any messages to the AI (all `[ORC]` chat notes are suppressed). The badge switches to a yellow `◉ ORC SPECTATE ON · eval + TODO only` banner
+- `/orcspectateoff` — exit spectate mode and restore normal supervision (reviews, corrections, reports, chat)
 - `/orctodoon` — ORC takes sole control of TODOs: the built-in `todowrite` tool is removed and ORC's own list is shown in the right pane
 - `/orctodooff` — restore the built-in todo tool and hide ORC's list
 - `/regorc [token]` — enter your access token (removes the support nag); pass it inline (`/regorc xxx-xxx-xxx`) or run bare `/regorc` and paste it into the prompt
@@ -42,6 +44,16 @@ Doing it by hand instead? `git clone https://github.com/Nodoubvt/opencode-orc` i
 The supervisor model persists across reloads. Supervision is ON by default for every top-level session (including new ones); a session is skipped only if its key in the stored `enabled` map is explicitly `false`. While ORC is unloaded the badge disappears.
 
 **Project-scoped:** OpenCode's shared background server broadcasts session events for every project, so each ORC instance only reviews and reads memory for sessions whose location matches its own TUI window's project directory. Sessions belonging to other projects are ignored — run one OpenCode window per project and each gets its own supervisor with its own `.orcAgents.md` / `.orchistory`.
+
+## Spectate mode
+
+`/orcspectate` puts ORC into **spectate mode** — a silent observer that stays out of the way:
+
+- **No talking to the AI:** `note()` is hard-blocked in spectate mode, so no `[ORC]:` chat notes are ever injected into the session — no corrections, steers, stop/interrupt requests, status reports, or score chat lines. `/orcmsg`, `/orcchat`, `/orccheck` and `/orcreport` refuse with a warning toast while spectating, and any review already in flight is discarded before it can post.
+- **No code / AI advice:** ORC does not review turns, does not steer the worker, and its prompt rules forbid code or next-step suggestions.
+- **Still active:** periodic evaluation scores (every 15 min of active work) and `/orcevalreport` still run and update the shared sheet; `/orcevalreport` shows the report only to you (modal + `~/.orcEvalReport.html`), never in the chat or an AI chat pane. The TODO list (`orctodo`, `orcaddtodo`, `orccheckofftodo`, right-sidebar list) keeps working normally.
+- **Visible:** while active, the badge shows a yellow `◉ ORC SPECTATE ON · eval + TODO only` banner and a `◉ SPECTATE — silent observer` line instead of the rev/steer counters; `/orcstatus` also reports `SPECTATE ON`.
+- **Exit:** `/orcspectateoff` restores normal supervision. The setting persists in the stored config.
 
 ## Private chat with ORC
 
@@ -124,7 +136,7 @@ This is the full picture of how ORC rates the worker and how those ratings becom
 - The first evaluation runs on the first active tick after a reload (if there is transcript history), then every **15 minutes of wall-clock time** at the next active tick while the worker is working (`SCORE_EVERY_MS = 15 * 60 * 1000`).
 - Idle time never resets the cadence, and nothing is scored while the session is idle.
 - If **nothing changed** between the last report and the next tick (no new user message and no tool-using assistant step), the evaluation is skipped — no supervisor call, no chat post, no token spend. The cadence timer is still consumed so it doesn't retry every 15 seconds.
-- `/orcevalreport` forces a detailed report immediately; `/orccheck` and `/orcreport` do not create a new score.
+- `/orcevalreport` forces a detailed report immediately; `/orccheck` and `/orcreport` do not create a new score. In spectate mode evaluations still run and update the sheet/badge, but their chat lines are suppressed and the report is shown privately (modal + `~/.orcEvalReport.html`).
 - If the worker switches models mid-evaluation, that evaluation is discarded — a score always belongs to the model that was actually evaluated.
 
 ### 2. The rubric (35 categories)
