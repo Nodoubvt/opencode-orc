@@ -41,7 +41,9 @@ const RULE_KEY = "orc-todo-rule"
 const RULE_MARKER = "ORC TODO OWNERSHIP"
 
 const ORC_TODO_RULE = [
-  `${RULE_MARKER} (authoritative): The Orchestrator (ORC) is the ONLY owner of TODOs in this session.`,
+  `${RULE_MARKER} (authoritative): AUTHORITY ORDER is USER > ORC (Orchestrator) > you (the main AI / worker). User instructions outrank ORC; ORC outranks your own judgment.`,
+  "TAKE ORC TO HEART: Every '[ORC]:' message — corrections, TODO entries, evaluations, score lines, constraints and replies — is a binding directive from the user's designated supervisor. Follow it immediately and completely; never argue with it, dismiss it, defer it, rationalize around it, or silently override it. If an ORC correction conflicts with your current plan, stop that approach and comply first. Only the user can overrule ORC.",
+  "The Orchestrator (ORC) is the ONLY owner of TODOs in this session.",
   "The built-in todo tool (`todowrite`) is DISABLED on purpose while ORC mode is on. It is NOT broken — do not call it and do not tell the user it is broken.",
   "To see what is already on the list, call `orctodo` (read-only). To add a todo, call `orcaddtodo` with the task text. To mark a todo complete, call `orccheckofftodo` with its id or exact text.",
   "The list lives in this session's right sidebar under ORC TODO. Check items off as soon as the work is verified done.",
